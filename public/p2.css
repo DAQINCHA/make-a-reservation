@@ -901,7 +901,7 @@ dialog.cmd-dialog {
   .tl-bar-title { font-size: 11.5px; }
   .tl-bar-meta { font-size: 10px; }
 
-  /* iOS 原生悬浮大胶囊底栏：贴近 Home Indicator，左右同心留白避开大 R 角 */
+  /* iOS 原生悬浮大胶囊底栏：底部尊重安全区避开 Home Indicator，左右同心留白避开大 R 角 */
   .mobile-dock {
     display: flex;
     position: fixed;
@@ -909,7 +909,7 @@ dialog.cmd-dialog {
     right: auto;
     transform: translateX(-50%);
     width: min(372px, calc(100vw - 36px));
-    bottom: max(12px, calc(env(safe-area-inset-bottom) - 14px));
+    bottom: max(12px, env(safe-area-inset-bottom));
     z-index: 35;
     padding: 4px;
     border-radius: var(--r-pill);
@@ -921,7 +921,7 @@ dialog.cmd-dialog {
   }
   .mobile-dock button {
     flex: 1;
-    min-height: 48px;
+    min-height: 50px;
     padding: 3px 4px;
     border-radius: var(--r-pill);
     flex-direction: column;
@@ -940,6 +940,13 @@ dialog.cmd-dialog {
   }
   .dark .mobile-dock button[data-active=true] {
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, .12);
+  }
+
+  /* 手机端保存/删除提示条：浮在底栏胶囊上方，左右留白不被遮挡 */
+  #notifications {
+    left: 16px;
+    right: 16px;
+    bottom: calc(82px + env(safe-area-inset-bottom));
   }
 }
 

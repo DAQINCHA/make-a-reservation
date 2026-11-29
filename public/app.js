@@ -828,7 +828,7 @@ function render() {
     <nav class="mobile-dock" aria-label="快捷导航">
       ${[['home', 'house', '主页'], ['bookings', 'calendar-days', '预约'], ['rooms', 'door-open', '影棚'], ['people', 'users', '人员']].map(([k, i, l]) => {
         const active = k === 'home' ? state.home : !state.home && e === k;
-        return `<button type="button" data-action="nav:${k}" data-active="${active}">${icon(i, 18)}<span>${l}</span></button>`;
+        return `<button type="button" data-action="nav:${k}" data-active="${active}"${active ? ' aria-current="page"' : ''}>${icon(i, 22)}<span>${l}</span></button>`;
       }).join('')}
     </nav>
   </div>`;
