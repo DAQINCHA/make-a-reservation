@@ -1204,3 +1204,53 @@ html.glass .toast {
 html.glass .toast.error { background: rgba(255, 241, 244, .74); }
 html.glass.dark .toast { background: rgba(29, 54, 38, .66); }
 html.glass.dark .toast.error { background: rgba(72, 32, 44, .68); }
+
+/* ==================== iOS 27 PWA：顶部实色状态栏防模糊 ==================== */
+
+.pwa-status-cover { display: none; }
+
+@media (display-mode: standalone) {
+  .pwa-status-cover {
+    display: block;
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    height: max(6px, env(safe-area-inset-top));
+    background: var(--background);
+    z-index: 29;
+  }
+  html.dark .pwa-status-cover { background: #131419; }
+  html.glass .pwa-status-cover { background: #e9ecf7; }
+  html.glass.dark .pwa-status-cover { background: #0c0e1a; }
+
+  /* 宽屏 standalone：普通皮肤给主壳留出安全区，玻璃皮肤把顶栏压到实色状态栏下方 */
+  html:not(.glass) .main-shell { padding-top: env(safe-area-inset-top); }
+  html.glass .topbar {
+    margin-top: max(10px, calc(env(safe-area-inset-top) + 6px));
+    top: max(10px, calc(env(safe-area-inset-top) + 6px));
+  }
+}
+
+@media (display-mode: standalone) and (max-width: 767px) {
+  html:not(.glass) .topbar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    height: calc(56px + env(safe-area-inset-top));
+    padding: env(safe-area-inset-top) 16px 0;
+    background: var(--background);
+    z-index: 30;
+  }
+  html.dark:not(.glass) .topbar { background: #131419; }
+  html:not(.glass) .main-shell { padding-top: calc(56px + env(safe-area-inset-top)); }
+  /* 毛玻璃皮肤保留悬浮玻璃顶栏，只压到实色状态栏下方，避免撞灵动岛 */
+  html.glass .topbar {
+    margin-top: max(8px, calc(env(safe-area-inset-top) + 6px));
+    top: max(8px, calc(env(safe-area-inset-top) + 6px));
+  }
+}
+
