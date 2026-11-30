@@ -212,9 +212,14 @@ function skinMode() { return localStorage.getItem('jingjian-skin') === 'solid' ?
 function applyTheme() {
   const mode = themeMode();
   const dark = mode === 'dark' || (mode === 'system' && matchMedia('(prefers-color-scheme: dark)').matches);
+  const glass = skinMode() === 'glass';
   document.documentElement.classList.toggle('dark', dark);
-  document.documentElement.classList.toggle('glass', skinMode() === 'glass');
+  document.documentElement.classList.toggle('glass', glass);
   document.documentElement.classList.remove('darkroom');
+  const themeMeta = document.querySelector('meta[name="theme-color"]');
+  if (themeMeta) {
+    themeMeta.content = glass ? (dark ? '#0c0e18' : '#edf0fa') : (dark ? '#131419' : '#ffffff');
+  }
 }
 
 let appearanceOpen = false;
