@@ -1087,9 +1087,37 @@ html.glass.dark .topbar .mobile-user-trigger {
   html.glass .main-shell {
     padding-top: calc(56px + env(safe-area-inset-top));
   }
+  /* 普通皮肤窄屏同样走非悬浮实色贴边固定顶栏 + 顶部安全区避让 */
+  html:not(.glass) .topbar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    max-width: none;
+    height: calc(56px + env(safe-area-inset-top));
+    margin: 0;
+    padding: env(safe-area-inset-top) 16px 0;
+    border: 0;
+    border-bottom: 1px solid var(--border);
+    border-radius: 0;
+    background: #ffffff;
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    z-index: 30;
+  }
+  html.dark:not(.glass) .topbar {
+    background: #131419;
+  }
+  html:not(.glass) .main-shell {
+    padding-top: calc(56px + env(safe-area-inset-top));
+  }
 }
 @media (max-width: 600px) {
-  html.glass .topbar {
+  html.glass .topbar,
+  html:not(.glass) .topbar {
+    height: calc(56px + env(safe-area-inset-top));
     padding: env(safe-area-inset-top) 12px 0;
   }
 }
