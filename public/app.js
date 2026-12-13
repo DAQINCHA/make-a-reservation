@@ -536,6 +536,10 @@ function whoConfirmBar() {
   return `<div class="who-confirm-bar" data-open="${!!item}">${item ? whoConfirmInner(item) : ''}</div>`;
 }
 
+function whoHeader() {
+  return `<header class="who-header"><div class="who-brand"><img class="who-brand-icon" src="/icons/icon-source.svg?v=violet-glass" alt="" width="28" height="28"><span class="who-brand-name">镜间</span><span class="who-brand-sub">光影之艺</span></div><div class="who-header-actions">${appearanceControl()}</div></header>`;
+}
+
 function refreshWhoSelection() {
   document.querySelectorAll('.hc-cell[data-identity-key]').forEach((el) => {
     const isSelected = el.dataset.identityKey === state.selectedIdentityKey;
@@ -658,7 +662,7 @@ function login() {
     : failed
       ? `<div class="who-error">${icon('circle-alert', 20)}<p>${esc(state.identitiesError)}</p><button type="button" class="secondary-button" data-action="retry-identities">重试</button></div>`
       : `<div class="honeycomb" data-has-shift="${hasShift}" role="list" aria-label="选择你的身份">${rows}</div>`;
-  app.innerHTML = `<main class="login-page is-who"><div class="login-theme">${appearanceControl()}</div><section class="who-stage"><div class="who-brand">${icon('aperture', 17)}<span>镜间</span></div><h1 class="who-title">你是谁？</h1>${stage}${whoConfirmBar()}</section></main>`;
+  app.innerHTML = `<main class="login-page is-who">${whoHeader()}<section class="who-stage"><h1 class="who-title">你是谁？</h1>${stage}${whoConfirmBar()}</section></main>`;
 }
 
 function bookingSummary(bookings) {
@@ -2838,7 +2842,7 @@ async function start() {
     }
     render();
   } catch (error) {
-    app.innerHTML = `<main class="login-page is-who"><section class="who-stage"><div class="who-brand">${icon('aperture', 17)}<span>镜间</span></div><div class="who-error">${icon('circle-alert', 20)}<p>${esc(error.message)}</p><button type="button" class="secondary-button" id="reconnect">重新连接</button></div></section></main>`;
+    app.innerHTML = `<main class="login-page is-who">${whoHeader()}<section class="who-stage"><h1 class="who-title">你是谁？</h1><div class="who-error">${icon('circle-alert', 20)}<p>${esc(error.message)}</p><button type="button" class="secondary-button" id="reconnect">重新连接</button></div></section></main>`;
     app.querySelector('#reconnect')?.addEventListener('click', start);
   }
 }

@@ -1389,17 +1389,67 @@ html.glass.dark .toast.error { background: rgba(72, 32, 44, .68); }
   flex-direction: column;
   align-items: center;
   min-height: 100dvh;
-  padding: clamp(28px, 6vh, 72px) clamp(16px, 4vw, 32px);
+  padding: 20px 28px 36px;
   overflow-x: clip;
 }
-.login-page.is-who .login-theme {
-  position: fixed;
-  top: 20px;
-  right: 24px;
+.who-header {
+  width: 100%;
+  max-width: 1200px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  position: relative;
   z-index: 30;
+  flex-shrink: 0;
+}
+.who-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.who-brand-icon {
+  width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  border-radius: 8px;
+  filter: drop-shadow(0 4px 12px rgba(113, 96, 212, .26));
+}
+html.dark .who-brand-icon {
+  filter: drop-shadow(0 4px 12px rgba(124, 98, 232, .42));
+}
+.who-brand-name {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: .14em;
+  color: var(--foreground);
+  white-space: nowrap;
+}
+.who-brand-sub {
+  display: inline-flex;
+  align-items: center;
+  font-size: 12px;
+  letter-spacing: .1em;
+  color: var(--muted-foreground);
+  white-space: nowrap;
+}
+.who-brand-sub::before {
+  content: '';
+  width: 1px;
+  height: 11px;
+  margin-right: 10px;
+  background: var(--border);
+}
+.who-header-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
 }
 .who-stage {
   margin: auto 0;
+  padding: 18px 0 8px;
   width: 100%;
   max-width: 760px;
   display: flex;
@@ -1407,22 +1457,14 @@ html.glass.dark .toast.error { background: rgba(72, 32, 44, .68); }
   align-items: center;
   text-align: center;
 }
-.who-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  letter-spacing: .26em;
-  color: var(--muted-foreground);
-}
-.who-brand svg { color: var(--primary); }
 .who-title {
-  margin: 12px 0 0;
-  font-size: clamp(26px, 3.4vw, 36px);
-  font-weight: 650;
-  letter-spacing: .16em;
+  margin: 0;
+  font-size: clamp(26px, 3vw, 34px);
+  font-weight: 500;
+  letter-spacing: .04em;
+  line-height: 1.25;
   color: var(--foreground);
+  padding-left: .32em;
 }
 .honeycomb {
   --hc-size: 84px;
@@ -1432,7 +1474,7 @@ html.glass.dark .toast.error { background: rgba(72, 32, 44, .68); }
   align-items: center;
   width: max-content;
   max-width: 100%;
-  padding: 44px 4px 6px;
+  padding: 46px 4px 6px;
 }
 .hc-row {
   display: flex;
@@ -1706,26 +1748,20 @@ html.glass.dark .who-confirm-bar {
     0 18px 40px rgba(0, 0, 0, .5),
     inset 0 1px 0 rgba(255, 255, 255, .14);
 }
-html.glass .who-title { text-shadow: 0 1px 0 rgba(255, 255, 255, .5); }
-html.glass.dark .who-title { text-shadow: 0 1px 2px rgba(0, 0, 0, .55); }
 
 /* 手机端：更紧凑的六边形，安全区避让 */
 @media (max-width: 767px) {
   .login-page.is-who {
-    padding: calc(env(safe-area-inset-top) + 58px) 16px calc(env(safe-area-inset-bottom) + 20px);
+    padding: max(12px, env(safe-area-inset-top)) 16px calc(env(safe-area-inset-bottom) + 20px);
   }
-  .login-page.is-who .login-theme {
-    position: fixed;
-    top: max(12px, env(safe-area-inset-top));
-    right: 14px;
-    z-index: 30;
-  }
+  .who-brand-icon { width: 26px; height: 26px; }
+  .who-brand-name { font-size: 15px; }
+  .who-brand-sub { display: none; }
+  .who-stage { padding: 14px 0 4px; }
   .who-title {
-    font-size: 26px;
-    letter-spacing: .14em;
-    margin-top: 10px;
+    font-size: 24px;
+    letter-spacing: .03em;
   }
-  .who-brand { font-size: 12.5px; }
   .honeycomb {
     --hc-size: 68px;
     --hc-gap: 10px;
@@ -1744,7 +1780,7 @@ html.glass.dark .who-title { text-shadow: 0 1px 2px rgba(0, 0, 0, .55); }
     --hc-size: 58px;
     --hc-gap: 8px;
   }
-  .who-title { font-size: 23px; }
+  .who-title { font-size: 22px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
