@@ -83,6 +83,18 @@ function clearBootCache() {
   } catch (error) {}
 }
 
+/* 一次性登录版本标记：升级后每个浏览器忘记上次身份，重新走一次「你是谁？」。 */
+const AUTH_EPOCH_KEY = 'jingjian-auth-epoch';
+const AUTH_EPOCH = '20261213-who';
+function applyAuthEpochOnce() {
+  try {
+    if (localStorage.getItem(AUTH_EPOCH_KEY) === AUTH_EPOCH) return;
+    clearLastIdentity();
+    clearBootCache();
+    localStorage.setItem(AUTH_EPOCH_KEY, AUTH_EPOCH);
+  } catch (error) {}
+}
+
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
@@ -2896,6 +2908,7 @@ async function enterWorkspace() {
 }
 
 async function start() {
+  applyAuthEpochOnce();
   const rootCls = document.documentElement.classList;
   if (rootCls.add) {
     rootCls.add('app-enter');
