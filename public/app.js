@@ -44,6 +44,45 @@ function clearLastIdentity() {
   } catch (error) {}
 }
 
+/* 本地启动快照：只存展示所需数据，不存 revision，用于刷新时 0ms 先画界面再静默同步。 */
+const BOOT_CACHE_KEY = 'jingjian-boot-cache-v1';
+function readBootCache() {
+  try {
+    const raw = localStorage.getItem(BOOT_CACHE_KEY);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    if (!saved || typeof saved !== 'object') return null;
+    if (saved.kind === 'workspace') {
+      const data = saved.data;
+      if (!saved.user) return null;
+      if (!data || !Array.isArray(data.rooms) || !Array.isArray(data.people) || !Array.isArray(data.bookings)) return null;
+      return saved;
+    }
+    if (saved.kind === 'identities') {
+      if (!Array.isArray(saved.identities)) return null;
+      return saved;
+    }
+  } catch (error) {}
+  return null;
+}
+function writeWorkspaceCache(user, data) {
+  try {
+    if (!user || !data) return;
+    localStorage.setItem(BOOT_CACHE_KEY, JSON.stringify({ kind: 'workspace', user, data, ts: Date.now() }));
+  } catch (error) {}
+}
+function writeIdentitiesCache(identities) {
+  try {
+    if (!Array.isArray(identities)) return;
+    localStorage.setItem(BOOT_CACHE_KEY, JSON.stringify({ kind: 'identities', identities, ts: Date.now() }));
+  } catch (error) {}
+}
+function clearBootCache() {
+  try {
+    localStorage.removeItem(BOOT_CACHE_KEY);
+  } catch (error) {}
+}
+
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
@@ -96,6 +135,7 @@ const state = {
   sort: null,
   sorting: false,
   loading: false,
+  bootSnapshot: false,
   saving: false,
   error: '',
   connectionError: '',
@@ -151,7 +191,9 @@ async function api(path, method = 'GET', body) {
     if (!response.ok) {
       if (response.status === 401 && path !== '/api/password' && path !== '/api/session') {
         clearLastIdentity();
+        clearBootCache();
         state.user = null;
+        state.bootSnapshot = false;
         state.identitiesLoaded = false;
         state.selectedIdentityKey = '';
         closeModal(true);
@@ -190,6 +232,7 @@ async function load(quiet = false) {
       state.error = '';
       state.connectionError = '';
       state.lastSync = Date.now();
+      if (state.user && !state.user.mustChangePassword) writeWorkspaceCache(state.user, state.data);
     }
     return true;
   } catch (e) {
@@ -210,6 +253,8 @@ function applyWorkspace(ws) {
   state.connectionError = '';
   state.lastSync = Date.now();
   state.loading = false;
+  state.bootSnapshot = false;
+  if (state.user && !state.user.mustChangePassword) writeWorkspaceCache(state.user, state.data);
 }
 
 async function persist(data, avatarChange, options = {}) {
@@ -229,6 +274,7 @@ async function persist(data, avatarChange, options = {}) {
     state.connectionError = '';
     state.lastSync = Date.now();
     state.undoSnapshot = prevSnapshot;
+    if (state.user && !state.user.mustChangePassword) writeWorkspaceCache(state.user, state.data);
     toast(options.message || '已保存到工作区', false, !!prevSnapshot);
   } finally {
     state.saving = false;
@@ -580,6 +626,7 @@ async function loadIdentities() {
     const result = await api('/api/identities');
     state.identities = Array.isArray(result.identities) ? result.identities : [];
     state.identitiesLoaded = true;
+    writeIdentitiesCache(state.identities);
   } catch (error) {
     state.identitiesError = error.message || '无法加载人员，请重试';
   } finally {
@@ -1044,7 +1091,7 @@ function render() {
                 </div>
                 <div class="panel-actions">
                   ${admin() && !(e === 'bookings' && cards)
-                    ? button('sorting', state.sorting ? '完成排序' : '调整顺序', 'secondary-button compact', 'arrow-up-down', `aria-pressed="${state.sorting}" ${state.saving || d[e].length < 2 ? 'disabled' : ''}`)
+                    ? button('sorting', state.sorting ? '完成排序' : '调整顺序', 'secondary-button compact', 'arrow-up-down', `aria-pressed="${state.sorting}" ${!state.revision || state.saving || d[e].length < 2 ? 'disabled' : ''}`)
                     : ''}
                   ${admin() && e === 'bookings' && view === 'table' && d.bookingOrder === 'manual'
                     ? button('auto', '恢复自动排序', 'secondary-button compact', '', 'title="恢复按结束时间自动排序"')
@@ -1083,7 +1130,7 @@ function render() {
                 </div>
               </div>
 
-              ${state.loading
+              ${state.loading && !state.bootSnapshot
                 ? `<div class="empty-state">${icon('refresh-cw')}<h3>正在连接</h3></div>`
                 : !rows.length
                   ? emptyState()
@@ -1497,6 +1544,7 @@ function colorPalette(selected) {
 }
 
 function editRecord(e, row = null, template = null, roomId = '', presetStart = '', presetEnd = '') {
+  if (!state.revision) return;
   const d = state.data;
   const source = row || template || {};
   const defaultDay = dayKey(Date.now());
@@ -2040,8 +2088,10 @@ async function runAction(rawAction, triggerEl = null) {
         userMenuOpen = false;
         await api('/api/session', 'DELETE');
         clearLastIdentity();
+        clearBootCache();
         state.user = null;
         state.revision = 0;
+        state.bootSnapshot = false;
         state.selectedIdentityKey = '';
         state.enteringIdentityKey = '';
         state.identitiesLoaded = false;
@@ -2464,7 +2514,7 @@ document.addEventListener('click', (event) => {
   }
 
   // Touch tap on timeline bar or empty cell (keeps native horizontal swipe scrolling intact)
-  if (lastPointerType === 'touch' && !state.saving && onTimeline()) {
+  if (lastPointerType === 'touch' && !state.saving && state.revision && onTimeline()) {
     const barEl = event.target.closest('.tl-bar[data-tl-booking]');
     if (barEl) {
       runAction('inspect-booking:' + barEl.dataset.tlBooking);
@@ -2576,7 +2626,7 @@ function updateTlCreateHighlight(cx, cy) {
 
 app.addEventListener('pointerdown', (event) => {
   lastPointerType = event.pointerType || 'mouse';
-  if (event.pointerType === 'touch' || event.button !== 0 || !onTimeline() || state.saving) return;
+  if (event.pointerType === 'touch' || event.button !== 0 || !onTimeline() || state.saving || !state.revision) return;
 
   const resizeEl = event.target.closest('[data-tl-resize]');
   if (resizeEl) {
@@ -2851,24 +2901,41 @@ async function start() {
     rootCls.add('app-enter');
     setTimeout(() => rootCls.remove('app-enter'), 900);
   }
+  // 先看本地快照：命中就 0ms 画出界面，再静默请求真实数据覆盖。
+  const cached = readBootCache();
+  let hydrated = '';
+  if (cached?.kind === 'workspace' && !cached.user?.mustChangePassword) {
+    state.user = cached.user;
+    state.data = cached.data;
+    state.revision = 0;
+    state.loading = true;
+    state.bootSnapshot = true;
+    readHash();
+    render();
+    hydrated = 'workspace';
+  } else if (cached?.kind === 'identities' && cached.identities.length > 0) {
+    state.identities = cached.identities;
+    state.identitiesLoaded = true;
+    render();
+    hydrated = 'identities';
+  }
   try {
     const boot = await api('/api/session?bootstrap=1');
-    state.user = boot.user;
-    if (state.user) {
+    if (hydrated) rootCls.remove('app-enter');
+    if (boot.user) {
+      state.user = boot.user;
+      if (state.user.mustChangePassword) state.bootSnapshot = false;
       if (state.user.role !== 'admin' && state.user.personId) writeLastIdentity(state.user.personId);
       if (boot.workspace) {
         applyWorkspace(boot.workspace);
-        readHash();
+        if (!hydrated || hydrated !== 'workspace') readHash();
         render();
         return;
       }
       await enterWorkspace();
       return;
     }
-    if (Array.isArray(boot.identities)) {
-      state.identities = boot.identities;
-      state.identitiesLoaded = true;
-    }
+    const bootIdentities = Array.isArray(boot.identities) ? boot.identities : null;
     const saved = readLastIdentity();
     if (saved && saved.personId) {
       try {
@@ -2887,8 +2954,31 @@ async function start() {
         clearLastIdentity();
       }
     }
-    render();
+    // 最终未登录：清掉可能来自旧快照的身份，回到「你是谁？」
+    state.user = null;
+    state.revision = 0;
+    state.loading = false;
+    state.bootSnapshot = false;
+    let same = false;
+    if (bootIdentities) {
+      same = hydrated === 'identities' && JSON.stringify(bootIdentities) === JSON.stringify(state.identities);
+      state.identities = bootIdentities;
+      state.identitiesLoaded = true;
+      writeIdentitiesCache(state.identities);
+    }
+    if (!same) render();
   } catch (error) {
+    if (hydrated === 'workspace') {
+      state.loading = false;
+      state.bootSnapshot = false;
+      state.connectionError = error.message || '无法连接工作区，当前显示为本地快照。';
+      render();
+      return;
+    }
+    if (hydrated === 'identities') {
+      toast(error.message || '无法连接服务器，请检查网络', true);
+      return;
+    }
     app.innerHTML = `<main class="login-page is-who">${whoHeader()}<section class="who-stage"><h1 class="who-title">你是谁？</h1><div class="who-error">${icon('circle-alert', 20)}<p>${esc(error.message)}</p><button type="button" class="secondary-button" id="reconnect">重新连接</button></div></section></main>`;
     app.querySelector('#reconnect')?.addEventListener('click', start);
   }
