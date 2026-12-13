@@ -1392,6 +1392,19 @@ html.glass.dark .toast.error { background: rgba(72, 32, 44, .68); }
   padding: 20px 28px 36px;
   overflow-x: clip;
 }
+
+/* 普通皮肤沉浸式顶部过渡：画布底色与 theme-color 同色，光斑下移，
+   避免 PWA 状态栏底缘出现硬切线（手法对齐 skin.css 的毛玻璃过渡带） */
+html:not(.glass) { background-color: #ffffff; }
+html.dark:not(.glass) { background-color: #131419; }
+html:not(.glass) .login-page.is-who {
+  background-color: #ffffff;
+  background-image: linear-gradient(180deg, #ffffff 0, #ffffff calc(env(safe-area-inset-top, 0px) + 72px), rgba(255, 255, 255, 0) calc(env(safe-area-inset-top, 0px) + 220px)), radial-gradient(46% 38% at 10% 50%, rgba(150, 128, 255, .14), transparent 72%), radial-gradient(44% 36% at 92% 46%, rgba(96, 188, 255, .12), transparent 72%), radial-gradient(44% 38% at 88% 92%, rgba(255, 150, 198, .11), transparent 74%), radial-gradient(42% 36% at 6% 90%, rgba(120, 226, 205, .11), transparent 72%);
+}
+html.dark:not(.glass) .login-page.is-who {
+  background-color: #131419;
+  background-image: linear-gradient(180deg, #131419 0, #131419 calc(env(safe-area-inset-top, 0px) + 72px), rgba(19, 20, 25, 0) calc(env(safe-area-inset-top, 0px) + 220px)), radial-gradient(48% 40% at 10% 50%, rgba(112, 86, 232, .22), transparent 72%), radial-gradient(46% 38% at 94% 46%, rgba(30, 120, 196, .18), transparent 72%), radial-gradient(46% 42% at 90% 94%, rgba(158, 44, 126, .16), transparent 74%), radial-gradient(44% 40% at 4% 92%, rgba(18, 142, 152, .15), transparent 72%);
+}
 .who-header {
   width: 100%;
   max-width: 1200px;
@@ -1752,7 +1765,7 @@ html.glass.dark .who-confirm-bar {
 /* 手机端：更紧凑的六边形，安全区避让 */
 @media (max-width: 767px) {
   .login-page.is-who {
-    padding: max(12px, env(safe-area-inset-top)) 16px calc(env(safe-area-inset-bottom) + 20px);
+    padding: calc(env(safe-area-inset-top) + 12px) 16px calc(env(safe-area-inset-bottom) + 20px);
   }
   .who-brand-icon { width: 26px; height: 26px; }
   .who-brand-name { font-size: 15px; }
