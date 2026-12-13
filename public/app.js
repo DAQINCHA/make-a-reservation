@@ -287,11 +287,17 @@ let userMenuOpen = false;
 function userSubtitle(me) {
   return admin() ? '影棚管理' : (me?.role || state.user?.title || me?.team || state.user?.team || '影棚成员');
 }
+function currentUserAvatar(me, small = false) {
+  if (admin()) {
+    return `<span class="avatar ${small ? 'small ' : ''}is-admin">${icon('shield-check', small ? 16 : 19)}</span>`;
+  }
+  return `<span class="avatar ${small ? 'small ' : ''}${esc(me?.color || 'violet')}">${me?.avatar ? `<img src="${avatarSrc(me.id, me.avatar)}" alt="">` : esc(state.user.name.slice(0, 1))}</span>`;
+}
 function mobileUserControl(me) {
   if (!state.user) return '';
   return `<div class="mobile-user-control" data-open="${userMenuOpen}">
     <button type="button" class="mobile-user-trigger" data-action="user-menu" aria-haspopup="true" aria-expanded="${userMenuOpen}" aria-label="账号菜单">
-      <span class="avatar small ${esc(me?.color || 'violet')}">${me?.avatar ? `<img src="${avatarSrc(me.id, me.avatar)}" alt="">` : esc(state.user.name.slice(0, 1))}</span>
+      ${currentUserAvatar(me, true)}
     </button>
     <div class="mobile-user-popover" role="menu" aria-label="账号菜单">
       <div class="mobile-user-info"><strong>${esc(state.user.name)}</strong><small>${esc(userSubtitle(me))}</small></div>
@@ -942,7 +948,7 @@ function render() {
           </div>
           <div data-slot="sidebar-footer">
             <div class="workspace-user">
-              <span class="avatar ${esc(me?.color || 'violet')}">${me?.avatar ? `<img src="${avatarSrc(me.id, me.avatar)}" alt="">` : esc(state.user.name.slice(0, 1))}</span>
+              ${currentUserAvatar(me, false)}
               <div class="workspace-name">${esc(state.user.name)}<small>${esc(userSubtitle(me))}</small></div>
               ${admin() ? ib('password', 'key-round', '修改密码') : ''}
               ${ib('logout', 'log-out', '退出登录')}

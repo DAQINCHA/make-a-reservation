@@ -1498,6 +1498,20 @@ html.glass.dark .toast.error { background: rgba(72, 32, 44, .68); }
   box-shadow: 0 8px 22px rgba(73, 47, 153, .34), inset 0 1px 0 rgba(255, 255, 255, .44);
 }
 .hc-ring.is-admin svg { width: 32px; height: 32px; }
+.avatar.is-admin {
+  background: linear-gradient(150deg, #6b4fd0 0%, #4a3585 62%, #392a66 100%);
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, .46);
+  box-shadow: 0 8px 22px rgba(73, 47, 153, .34), inset 0 1px 0 rgba(255, 255, 255, .44);
+}
+.avatar.is-admin svg { display: block; }
+html.glass .avatar.is-admin {
+  box-shadow: 0 8px 22px rgba(73, 47, 153, .30), inset 0 1px 0 rgba(255, 255, 255, .52);
+}
+.dark .avatar.is-admin {
+  border-color: rgba(255, 255, 255, .34);
+  box-shadow: 0 8px 24px rgba(8, 5, 22, .48), inset 0 1px 0 rgba(255, 255, 255, .30);
+}
 .hc-cell[data-entering="true"] { opacity: .55; }
 .hc-cell[data-entering="true"] .hc-ring { animation: hc-breathe 1s ease-in-out infinite; }
 @keyframes hc-breathe {
