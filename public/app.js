@@ -5,7 +5,7 @@ import {
   roomInfo, roomStatus, compareEnd, reorder, avatarSrc, imageInfo,
   avatarError, mergeRecord, addDays, diffDays, weekdayOf, shortDay,
   bookingOnDay, rangeConflicts,
-} from './domain.js';
+} from './domain.js?v=p18';
 
 const app = document.querySelector('#app');
 const dialogs = document.querySelector('#dialogs');
@@ -112,6 +112,7 @@ const state = {
 };
 
 const admin = () => state.user?.role === 'admin';
+const visiblePeople = () => (admin() ? state.data.people : state.data.people.filter((p) => !p.disabled));
 const isMobile = () => matchMedia('(max-width: 767px)').matches;
 const ownBooking = (r) => !!r && r.personId === state.user.personId;
 const canCreate = (e = state.entity) => admin() || e === 'bookings';
@@ -316,8 +317,9 @@ function refreshUserMenu() {
 }
 
 function avatar(p, large = false) {
-  return `<span class="avatar ${large ? 'large' : 'small'} ${esc(p?.color || 'slate')}">${
-    p?.avatar ? `<img src="${avatarSrc(p.id, p.avatar)}" alt="">` : esc(p?.name?.slice(0, 1) || '—')
+  const hidden = !admin() && p?.disabled;
+  return `<span class="avatar ${large ? 'large' : 'small'} ${esc(hidden ? 'slate' : p?.color || 'slate')}">${
+    p?.avatar && !hidden ? `<img src="${avatarSrc(p.id, p.avatar)}" alt="">` : esc(p?.name?.slice(0, 1) || '—')
   }</span>`;
 }
 function personName(p) { return `<span class="person-cell">${avatar(p)}${esc(p?.name || '暂无')}</span>`; }
@@ -381,7 +383,8 @@ function matchesSearch(e, r, q) {
 
 function records() {
   const e = state.entity;
-  const all = state.data[e].slice();
+  let all = state.data[e].slice();
+  if (e === 'people' && !admin()) all = all.filter((r) => !r.disabled);
   if (e === 'people' && !admin()) {
     const at = all.findIndex((r) => r.id === state.user.personId);
     if (at > 0) all.unshift(...all.splice(at, 1));
@@ -394,7 +397,9 @@ function records() {
       (state.filter === 'mine'
         ? ownBooking(r)
         : e === 'people'
-          ? r.team === state.filter
+          ? state.filter === '已停用'
+            ? !!r.disabled
+            : r.team === state.filter
           : rowStatus(r) === state.filter);
     return matchFilter && matchesSearch(e, r, q);
   });
@@ -674,7 +679,7 @@ function bookingPeople(rows, bookings) {
     totals.set(booking.personId, count);
   }
   return state.data.people
-    .filter((p) => visible.has(p.id))
+    .filter((p) => visible.has(p.id) && (admin() || !p.disabled))
     .map((p) => ({ person: p, ...totals.get(p.id) }))
     .sort((a, b) => b.total - a.total);
 }
@@ -910,7 +915,8 @@ function render() {
   const busy = d.rooms.filter((r) => roomInfo(r, d).active).length;
   const available = d.rooms.filter((r) => roomStatus(r, d) === '可预约').length;
   const blocked = d.rooms.filter((r) => r.blocked).length;
-  const teams = [...new Set(d.people.map((p) => p.team).filter(Boolean))];
+  const teams = [...new Set(visiblePeople().map((p) => p.team).filter(Boolean))];
+  const disabledCount = d.people.filter((p) => p.disabled).length;
   const me = person(state.user.personId);
 
   const metric = [
@@ -941,7 +947,7 @@ function render() {
             <ul data-slot="sidebar-menu">
               ${[['home', 'house'], ['bookings', 'calendar-days'], ['rooms', 'door-open'], ['people', 'users']].map(([k, i]) => {
                 const active = k === 'home' ? state.home : !state.home && e === k;
-                const count = k === 'home' ? '' : d[k].length;
+                const count = k === 'home' ? '' : k === 'people' ? visiblePeople().length : d[k].length;
                 return `<li>${button('nav:' + k, `${icon(i, 18)}<span class="nav-label">${k === 'home' ? '主页' : titles[k]}</span>${count === '' ? '' : `<span class="nav-count ${active ? '' : 'is-inactive'}" aria-hidden="${!active}">${count}</span>`}`, 'nav-button', '', `data-active="${active}"`)}</li>`;
               }).join('')}
             </ul>
@@ -987,7 +993,7 @@ function render() {
             : `<div class="section-summary">${
                 e === 'rooms'
                   ? `<span><b>${d.rooms.length}</b> 个摄影空间</span><i></i><span class="green-text">${available} 间可预约</span><span class="amber-text">${busy} 间使用中</span>${blocked ? `<span>${blocked} 间不可预约</span>` : ''}`
-                  : `<span><b>${d.people.length}</b> 位人员</span><i></i><span>${teams.length} 个团队</span>`
+                  : `<span><b>${admin() ? d.people.length : visiblePeople().length}</b> 位人员</span><i></i><span>${teams.length} 个团队</span>${admin() && disabledCount ? `<span>${disabledCount} 位已停用</span>` : ''}`
               }${admin() ? button('new', '新建' + singular[e], 'primary-button summary-create', 'plus', !state.revision || state.saving ? 'disabled' : '') : ''}</div>`}
 
         ${errorMessage ? `<div class="error-banner" role="alert">${icon('circle-alert', 18)}<span>${esc(errorMessage)}</span>${button('reload', '重新加载', '')}</div>` : ''}
@@ -1019,7 +1025,7 @@ function render() {
                 <div class="status-filters">
                   ${(e === 'bookings' && cards
                     ? ['all']
-                    : ['all', ...(e === 'bookings' && !admin() ? ['mine'] : []), ...(e === 'people' ? teams : e === 'bookings' ? ['待开始', '使用中', '已结束'] : ['可预约', '使用中', '不可预约'])]
+                    : ['all', ...(e === 'bookings' && !admin() ? ['mine'] : []), ...(e === 'people' ? [...teams, ...(admin() && disabledCount > 0 ? ['已停用'] : [])] : e === 'bookings' ? ['待开始', '使用中', '已结束'] : ['可预约', '使用中', '不可预约'])]
                   ).map((f) =>
                     button(
                       'filter:' + encodeURIComponent(f),
@@ -1110,7 +1116,7 @@ function emptyState() {
 function cell(r, key) {
   const e = state.entity;
   if (key === 'name') {
-    const content = (e === 'people' ? avatar(r) : '') + `<strong>${esc(r.name)}</strong>` + (self(r) ? '<i class="self-badge">本人</i>' : '');
+    const content = (e === 'people' ? avatar(r) : '') + `<strong>${esc(r.name)}</strong>` + (e === 'people' && admin() && r.disabled ? '<i class="disabled-badge">已停用</i>' : '') + (self(r) ? '<i class="self-badge">本人</i>' : '');
     return canEdit(r) && !state.sorting ? button('edit:' + r.id, content, 'record-name') : `<span class="record-name is-static">${content}</span>`;
   }
   if (key.startsWith('custom-')) return `<span class="text-value">${esc(r.extra[key] || '—')}</span>`;
@@ -1133,6 +1139,8 @@ function cell(r, key) {
 function actions(r) {
   const e = state.entity;
   return `${canCreate() && e !== 'bookings' ? ib('copy:' + r.id, 'copy', '以' + r.name + '为模板新建', '以此为模板新建') : ''}${canEdit(r) ? ib('edit:' + r.id, 'pencil', '编辑' + r.name, '编辑记录') : ''}${
+    admin() && e === 'people' ? ib('toggle-disable:' + r.id, r.disabled ? 'shield-check' : 'ban', (r.disabled ? '启用' : '停用') + r.name, r.disabled ? '启用账户' : '停用账户') : ''
+  }${
     canDelete(r) ? ib('delete:' + r.id, e === 'bookings' ? 'ban' : 'trash-2', (e === 'bookings' ? '取消预约' : '删除') + r.name, e === 'bookings' ? '取消预约' : '删除记录') : ''
   }`;
 }
@@ -1149,7 +1157,7 @@ function table(rows) {
     const active = state.sort?.key === key;
     return `<th class="sortable-th" aria-sort="${active ? (state.sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}">${button('sort:' + key, esc(label) + icon(active ? (state.sort.direction === 'asc' ? 'arrow-up' : 'arrow-down') : 'arrow-up-down', 13), 'sort-header' + (active ? ' active' : ''), '', `${state.sorting ? 'disabled' : ''} title="按${esc(label)}排序"`)}</th>`;
   }).join('')}${rowActions ? '<th class="row-actions">操作</th>' : ''}</tr></thead><tbody>${rows.map((r, i) =>
-    `<tr data-card-id="${esc(r.id)}" ${state.selected.includes(r.id) ? 'data-state="selected"' : ''}>${
+    `<tr data-card-id="${esc(r.id)}"${e === 'people' && r.disabled ? ' class="is-disabled"' : ''} ${state.selected.includes(r.id) ? 'data-state="selected"' : ''}>${
       selection ? `<td class="selection-cell"><input type="checkbox" aria-label="选择${esc(r.name)}" data-select="${esc(r.id)}" ${state.selected.includes(r.id) ? 'checked' : ''}></td>` : ''
     }<td class="row-number">${
       state.sorting && admin()
@@ -1188,7 +1196,7 @@ function roomCard(r) {
 function personCard(p) {
   const history = state.data.bookings.filter((b) => b.personId === p.id);
   const latest = history.filter((b) => Date.parse(b.start) <= Date.now()).sort((a, b) => Date.parse(b.start) - Date.parse(a.start))[0];
-  return `<article class="person-card ${esc(p.color)} ${self(p) ? 'is-self' : ''}" data-card-id="${esc(p.id)}">${orderControls(p)}<div class="person-accent ${esc(p.color)}"></div><div class="person-card-top">${avatar(p, true)}<div class="card-actions">${admin() ? ib('copy:' + p.id, 'copy', '以' + p.name + '为模板新建', '以此为模板新建') : ''}${canEdit(p) ? ib('edit:' + p.id, 'pencil', '编辑' + p.name, '编辑记录') : ''}</div></div><h2>${esc(p.name)}${self(p) ? '<i class="self-badge">本人</i>' : ''}<span>${esc(p.role || '未填写')}</span></h2><p class="person-team">${esc(p.team || '未分组')}</p><div class="person-contacts"><div>${icon('mail', 15)}${p.email ? `<a href="mailto:${esc(p.email)}">${esc(p.email)}</a>` : '<span>—</span>'}</div><div>${icon('phone', 15)}${p.phone ? `<a href="tel:${esc(p.phone)}">${esc(p.phone)}</a>` : '<span>—</span>'}</div></div>${p.note ? `<p class="person-note">${esc(p.note)}</p>` : ''}${customDetails(p, 'people')}<div class="person-card-footer"><div><strong>${String(history.length).padStart(2, '0')}</strong><span>累计预约</span></div><div><span>最近使用</span><b>${latest ? dateText(latest.start) : '暂无'}</b></div>${admin() ? ib('delete:' + p.id, 'trash-2', '删除' + p.name) : ''}</div></article>`;
+  return `<article class="person-card ${esc(p.color)} ${self(p) ? 'is-self' : ''}${p.disabled ? ' is-disabled' : ''}" data-card-id="${esc(p.id)}">${orderControls(p)}<div class="person-accent ${esc(p.color)}"></div><div class="person-card-top">${avatar(p, true)}<div class="card-actions">${admin() ? ib('copy:' + p.id, 'copy', '以' + p.name + '为模板新建', '以此为模板新建') : ''}${canEdit(p) ? ib('edit:' + p.id, 'pencil', '编辑' + p.name, '编辑记录') : ''}</div></div><h2>${esc(p.name)}${admin() && p.disabled ? '<i class="disabled-badge">已停用</i>' : ''}${self(p) ? '<i class="self-badge">本人</i>' : ''}<span>${esc(p.role || '未填写')}</span></h2><p class="person-team">${esc(p.team || '未分组')}</p><div class="person-contacts"><div>${icon('mail', 15)}${p.email ? `<a href="mailto:${esc(p.email)}">${esc(p.email)}</a>` : '<span>—</span>'}</div><div>${icon('phone', 15)}${p.phone ? `<a href="tel:${esc(p.phone)}">${esc(p.phone)}</a>` : '<span>—</span>'}</div></div>${p.note ? `<p class="person-note">${esc(p.note)}</p>` : ''}${customDetails(p, 'people')}<div class="person-card-footer"><div><strong>${String(history.length).padStart(2, '0')}</strong><span>累计预约</span></div><div><span>最近使用</span><b>${latest ? dateText(latest.start) : '暂无'}</b></div>${admin() ? `<div class="person-footer-actions">${button('toggle-disable:' + p.id, `<span>${p.disabled ? '启用' : '停用'}</span>`, 'room-block-button person-disable-button', p.disabled ? 'shield-check' : 'ban', `aria-label="${p.disabled ? '启用' : '停用'}${esc(p.name)}"`)}${ib('delete:' + p.id, 'trash-2', '删除' + p.name)}</div>` : ''}</div></article>`;
 }
 
 /* ==================== 弹窗与单弹窗区间日历 ==================== */
@@ -1404,7 +1412,7 @@ function openPickerSheet(key) {
   sheetState = { kind: 'picker', key };
   openSheet(`<div class="touch-sheet-head"><strong>选择${esc(label)}</strong>${button('sheet-close', icon('x', 16), 'icon-button', '', 'aria-label="关闭"')}</div><div class="touch-sheet-list" role="listbox" aria-label="${esc(label)}">${
     [...select.options].filter((o) => o.value).map((o) =>
-      `<button type="button" class="touch-option" role="option" aria-selected="${o.selected}" data-active="${o.selected}" data-action="picker-set:${key}:${esc(o.value)}" ${o.disabled ? 'disabled' : ''}><span class="touch-option-name">${esc(o.textContent)}</span>${o.disabled ? '<em>不可预约</em>' : ''}<span class="touch-option-check">${o.selected ? icon('check', 16) : ''}</span></button>`
+      `<button type="button" class="touch-option" role="option" aria-selected="${o.selected}" data-active="${o.selected}" data-action="picker-set:${key}:${esc(o.value)}" ${o.disabled ? 'disabled' : ''}><span class="touch-option-name">${esc(o.textContent)}</span>${o.disabled ? `<em>${key === 'personId' ? '已停用' : '不可预约'}</em>` : ''}<span class="touch-option-check">${o.selected ? icon('check', 16) : ''}</span></button>`
     ).join('')
   }</div>`);
 }
@@ -1439,7 +1447,10 @@ function renderDateSheet() {
 
 function picker(key, label, value, options, existingId = '') {
   const chosen = options.find((o) => o.id === value);
-  return `<label class="form-field"><span>${label}<em>*</em></span><select name="${key}" class="form-select" aria-label="${label}"><option value="" disabled ${!value ? 'selected' : ''}>请选择${label}</option>${options.map((o) => `<option value="${esc(o.id)}" ${o.id === value ? 'selected' : ''} ${o.blocked && o.id !== existingId ? 'disabled' : ''}>${esc(o.name)}${o.blocked ? '（不可预约）' : ''}</option>`).join('')}</select><button type="button" class="touch-select" data-action="picker:${key}" data-label="${esc(label)}" aria-haspopup="dialog" aria-expanded="false"><span class="touch-select-value${chosen ? '' : ' is-placeholder'}">${chosen ? esc(chosen.name) : '请选择' + label}</span>${icon('chevron-down', 16)}</button></label>`;
+  return `<label class="form-field"><span>${label}<em>*</em></span><select name="${key}" class="form-select" aria-label="${label}"><option value="" disabled ${!value ? 'selected' : ''}>请选择${label}</option>${options.map((o) => {
+    const off = (o.blocked || o.disabled) && o.id !== existingId;
+    return `<option value="${esc(o.id)}" ${o.id === value ? 'selected' : ''} ${off ? 'disabled' : ''}>${esc(o.name)}${o.blocked ? '（不可预约）' : o.disabled ? '（已停用）' : ''}</option>`;
+  }).join('')}</select><button type="button" class="touch-select" data-action="picker:${key}" data-label="${esc(label)}" aria-haspopup="dialog" aria-expanded="false"><span class="touch-select-value${chosen ? '' : ' is-placeholder'}">${chosen ? esc(chosen.name) : '请选择' + label}</span>${icon('chevron-down', 16)}</button></label>`;
 }
 
 function toggle(key, label, description, value) {
@@ -1510,7 +1521,7 @@ function editRecord(e, row = null, template = null, roomId = '', presetStart = '
     content += picker('roomId', '摄影间', values.roomId, d.rooms.filter((r) => !r.blocked || r.id === row?.roomId), row?.roomId);
     content += !admin()
       ? `<label class="form-field"><span>预约人<em>*</em></span><div class="locked-value" aria-readonly="true">${esc(person(values.personId)?.name || '本人')}</div><input type="hidden" name="personId" value="${esc(values.personId)}"></label>`
-      : picker('personId', '预约人', values.personId, d.people);
+      : picker('personId', '预约人', values.personId, d.people.filter((p) => !p.disabled || p.id === row?.personId), row?.personId);
     if (!d.rooms.some((r) => !r.blocked) && !row?.roomId) {
       content += `<p class="form-error span-two">${d.rooms.length ? '没有可预约的摄影间' : '请先添加摄影间'}</p>`;
     }
@@ -1536,6 +1547,7 @@ function editRecord(e, row = null, template = null, roomId = '', presetStart = '
       field('email', '邮箱', source.email || '', 'email') +
       field('phone', '联系电话', source.phone || '', 'tel') +
       field('note', '人员备注', source.note || '');
+    if (admin()) content += toggle('disabled', '停用账户', '停用后在蜂窝煤选人页及其他成员视图中隐藏，保留历史预约记录。', !!source.disabled);
   }
 
   if (e !== 'bookings') content += colorPalette(values.color);
@@ -1642,6 +1654,8 @@ async function saveRecord(event) {
       result.blocked = !!v.blocked;
     } else {
       for (const k of ['role', 'team', 'email', 'phone', 'note', 'color']) result[k] = v[k] || '';
+      if (admin()) result.disabled = !!v.disabled;
+      else if (m.row?.disabled) result.disabled = true;
       if (m.avatarFile) {
         const bytes = new Uint8Array(await m.avatarFile.arrayBuffer());
         let binary = '';
@@ -1891,7 +1905,7 @@ function openCommandPalette() {
         sub: `${room(b.roomId)?.name || ''} · ${person(b.personId)?.name || ''} · ${shortDay(dayKey(b.start))}`,
         act: `inspect-booking:${b.id}`,
       })),
-      ...state.data.people.map((p) => ({
+      ...visiblePeople().map((p) => ({
         label: p.name,
         sub: [p.role, p.team, p.phone].filter(Boolean).join(' · ') || '人员',
         act: `drill-person:${p.id}`,
@@ -2165,6 +2179,17 @@ async function runAction(rawAction, triggerEl = null) {
           );
         }
         break;
+      case 'toggle-disable': {
+        if (!admin()) break;
+        const target = state.data.people.find((p) => p.id === id);
+        if (!target) break;
+        await persist(
+          { ...state.data, people: state.data.people.map((p) => (p.id === id ? { ...p, disabled: !p.disabled } : p)) },
+          undefined,
+          { undo: true, message: target.disabled ? '已启用账户' : '已停用账户' },
+        );
+        break;
+      }
       case 'delete':
         if (canDelete(r)) deleteEditor([id], e);
         break;

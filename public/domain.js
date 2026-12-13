@@ -32,7 +32,7 @@ export const avatarSrc=(p,v)=>'/api/avatars?personId='+encodeURIComponent(p)+(v?
 export function mergeRecord(base,draft,latest){
     if(!latest)throw Error('这条记录已被删除，无法保存。请关闭窗口并查看最新记录。');
     const merged={...latest,extra:{...latest.extra}},conflicts=[];
-    const equal=(key,a,b)=>key==='blocked'?!!a===!!b:a===b;
+    const equal=(key,a,b)=>(key==='blocked'||key==='disabled')?!!a===!!b:a===b;
     for(const key of Object.keys(draft)){
         if(key==='id'||key==='extra')continue;
         if(equal(key,draft[key],base[key]))continue;
@@ -47,7 +47,7 @@ export function mergeRecord(base,draft,latest){
         else merged.extra[key]=mine;
     }
     if(conflicts.length){
-        const labels={name:'名称',roomId:'摄影间',personId:'预约人',start:'开始日期',end:'结束日期',blocked:'屏蔽状态',note:'备注',avatar:'头像',...Object.fromEntries(Object.values(columns).flat())};
+        const labels={name:'名称',roomId:'摄影间',personId:'预约人',start:'开始日期',end:'结束日期',blocked:'屏蔽状态',disabled:'停用状态',note:'备注',avatar:'头像',...Object.fromEntries(Object.values(columns).flat())};
         throw Error('以下内容也被其他人修改：'+conflicts.map(k=>labels[k]||'自定义信息').join('、')+'。您的填写内容仍保留，请先复制需要保留的内容，再关闭并重新打开记录核对。');
     }
     return merged;

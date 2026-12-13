@@ -1762,3 +1762,59 @@ html.glass.dark .who-title { text-shadow: 0 1px 2px rgba(0, 0, 0, .55); }
     transform: none;
   }
 }
+
+/* --- 停用账户：管理员可识别、普通成员完全不可见 --- */
+.person-card.is-disabled {
+  border-style: dashed;
+}
+.person-card.is-disabled .avatar {
+  filter: grayscale(.85);
+  opacity: .65;
+}
+.person-card.is-disabled .person-accent {
+  opacity: .35;
+}
+.disabled-badge {
+  display: inline-flex;
+  align-items: center;
+  font-style: normal;
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 7px;
+  border-radius: var(--radius-unified);
+  background: #f2e8ea;
+  color: #925867;
+  white-space: nowrap;
+}
+.dark .disabled-badge {
+  background: #3a2b32;
+  color: #e4a9bb;
+}
+.records-table tr.is-disabled .avatar {
+  filter: grayscale(.85);
+  opacity: .65;
+}
+.records-table tr.is-disabled strong,
+.records-table tr.is-disabled .text-value,
+.records-table tr.is-disabled .person-cell {
+  opacity: .7;
+}
+.person-footer-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+}
+@media (max-width: 600px) {
+  .person-card-footer .person-footer-actions {
+    grid-column: 1 / -1;
+    grid-row: 3;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    padding-top: 6px;
+    margin-top: 2px;
+    border-top: 1px dashed var(--border);
+  }
+}

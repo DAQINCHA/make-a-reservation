@@ -229,7 +229,7 @@ function publicUser(db, account) {
   let team = '';
   if (account.role !== 'admin') {
     const person = workspaceOf(db).data.people.find((one) => one.id === account.person_id);
-    if (!person) return null;
+    if (!person || person.disabled) return null;
     name = person.name;
     title = person.role || '';
     team = person.team || '';
@@ -391,7 +391,7 @@ function serveStatic(pathname) {
 
 function identitiesRoute(ctx, db) {
   if (ctx.method !== 'GET' && ctx.method !== 'HEAD') fail(405, '请求方法无效');
-  const identities = workspaceOf(db).data.people.map((person) => ({
+  const identities = workspaceOf(db).data.people.filter((person) => !person.disabled).map((person) => ({
     kind: 'person',
     id: person.id,
     name: person.name,
@@ -427,7 +427,7 @@ function sessionRoute(ctx, db) {
   if (typeof body.personId === 'string' && body.personId.length > 0) {
     const pid = body.personId;
     if (!/^[A-Za-z0-9_-]{1,100}$/.test(pid)) fail(400, '人员信息无效');
-    if (!workspaceOf(db).data.people.some((person) => person.id === pid)) {
+    if (!workspaceOf(db).data.people.some((person) => person.id === pid && !person.disabled)) {
       fail(404, '未找到该人员，请刷新页面重试');
     }
     let account = db.get('SELECT * FROM users WHERE person_id=?', pid);
@@ -535,11 +535,14 @@ function workspaceRoute(ctx, db) {
     JSON.stringify(data),
     revision,
   );
-  const people = new Set(data.people.map((person) => person.id));
+  const people = new Map(data.people.map((person) => [person.id, person]));
   for (const row of db.all("SELECT id,person_id FROM users WHERE role='user'")) {
-    if (!people.has(row.person_id)) {
+    const person = people.get(row.person_id);
+    if (!person) {
       db.run('DELETE FROM sessions WHERE user_id=?', row.id);
       db.run('DELETE FROM users WHERE id=?', row.id);
+    } else if (person.disabled) {
+      db.run('DELETE FROM sessions WHERE user_id=?', row.id);
     }
   }
   for (const row of db.all('SELECT DISTINCT person_id FROM avatars')) {
@@ -648,6 +651,10 @@ function avatarRoute(ctx, db) {
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(pid)) {
     if (ctx.method === 'GET' || ctx.method === 'HEAD') fail(404, '头像不存在');
     fail(400, '人员信息无效');
+  }
+  if (ctx.method === 'GET' || ctx.method === 'HEAD') {
+    const person = workspaceOf(db).data.people.find((one) => one.id === pid);
+    if (person?.disabled && currentUser(ctx, db)?.role !== 'admin') fail(404, '头像不存在');
   }
   if (ctx.method === 'DELETE') {
     if (user.role !== 'admin' && user.personId !== pid) fail(403, '只能删除自己的头像');
