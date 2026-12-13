@@ -22,6 +22,28 @@ const uuid = () => {
   });
 };
 
+const LAST_IDENTITY_KEY = 'jingjian-last-identity';
+function readLastIdentity() {
+  try {
+    const raw = localStorage.getItem(LAST_IDENTITY_KEY);
+    if (!raw) return null;
+    const saved = JSON.parse(raw);
+    if (saved && saved.kind === 'person' && typeof saved.personId === 'string' && saved.personId) return saved;
+  } catch (error) {}
+  return null;
+}
+function writeLastIdentity(personId) {
+  try {
+    if (!personId) return;
+    localStorage.setItem(LAST_IDENTITY_KEY, JSON.stringify({ kind: 'person', personId }));
+  } catch (error) {}
+}
+function clearLastIdentity() {
+  try {
+    localStorage.removeItem(LAST_IDENTITY_KEY);
+  } catch (error) {}
+}
+
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, (c) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[c]));
@@ -81,6 +103,12 @@ const state = {
   mobile: false,
   modal: null,
   undoSnapshot: null,
+  identities: [],
+  identitiesLoaded: false,
+  identitiesLoading: false,
+  identitiesError: '',
+  selectedIdentityKey: '',
+  enteringIdentityKey: '',
 };
 
 const admin = () => state.user?.role === 'admin';
@@ -120,8 +148,11 @@ async function api(path, method = 'GET', body) {
     const response = await fetch(path, options);
     const result = await response.json();
     if (!response.ok) {
-      if (response.status === 401 && state.user && path !== '/api/password') {
+      if (response.status === 401 && path !== '/api/password' && path !== '/api/session') {
+        clearLastIdentity();
         state.user = null;
+        state.identitiesLoaded = false;
+        state.selectedIdentityKey = '';
         closeModal(true);
         render();
       }
@@ -253,6 +284,9 @@ function refreshAppearance() {
 }
 
 let userMenuOpen = false;
+function userSubtitle(me) {
+  return admin() ? '影棚管理' : (me?.role || state.user?.title || me?.team || state.user?.team || '影棚成员');
+}
 function mobileUserControl(me) {
   if (!state.user) return '';
   return `<div class="mobile-user-control" data-open="${userMenuOpen}">
@@ -260,8 +294,8 @@ function mobileUserControl(me) {
       <span class="avatar small ${esc(me?.color || 'violet')}">${me?.avatar ? `<img src="${avatarSrc(me.id, me.avatar)}" alt="">` : esc(state.user.name.slice(0, 1))}</span>
     </button>
     <div class="mobile-user-popover" role="menu" aria-label="账号菜单">
-      <div class="mobile-user-info"><strong>${esc(state.user.name)}</strong><small>${esc(state.user.username)}</small></div>
-      <button type="button" class="mobile-user-item" data-action="password" role="menuitem">${icon('key-round', 15)}修改密码</button>
+      <div class="mobile-user-info"><strong>${esc(state.user.name)}</strong><small>${esc(userSubtitle(me))}</small></div>
+      ${admin() ? `<button type="button" class="mobile-user-item" data-action="password" role="menuitem">${icon('key-round', 15)}修改密码</button>` : ''}
       <button type="button" class="mobile-user-item danger-text" data-action="logout" role="menuitem">${icon('log-out', 15)}退出登录</button>
     </div>
   </div>`;
@@ -395,31 +429,225 @@ function navigate(e, mine = false, filter = null, view = null) {
   render();
 }
 
-function login() {
-  app.innerHTML = `<main class="login-page"><div class="login-theme">${appearanceControl()}</div><section class="login-panel"><img class="brand-image" src="/icons/icon-source.svg?v=violet-glass" alt="" width="39" height="39"><h1 class="login-brand">镜间</h1><p class="login-subtitle">光影之艺影棚管理系统</p><p class="login-hint">账号登录</p><form id="login-form"><label class="form-field"><span>账号</span><input name="username" autocomplete="username" autocapitalize="none" required maxlength="50"></label><label class="form-field"><span>密码</span><input name="password" type="password" autocomplete="current-password" required maxlength="128"></label><p class="form-error" role="alert" hidden></p><button class="primary-button" type="submit">${icon('log-in', 17)}登录</button></form></section></main>`;
-  document.querySelector('#login-form').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const form = e.currentTarget;
-    const b = form.querySelector('button');
-    b.disabled = true;
-    b.innerHTML = icon('log-in', 17) + '正在登录…';
-    try {
-      const values = Object.fromEntries(new FormData(form));
-      state.user = (await api('/api/session', 'POST', values)).user;
+/* ==================== 你是谁？蜂窝煤选人界面 ==================== */
+function identityKey(item) {
+  return item.kind === 'admin' ? 'admin' : 'person:' + item.id;
+}
+
+function honeycombLayout(n, maxCols) {
+  const total = Math.max(0, Math.floor(Number(n) || 0));
+  const cap = Math.max(1, Math.floor(Number(maxCols) || 5));
+  if (!total) return [];
+
+  // 优先使用奇数行做上下对称的蜂窝煤；逐行增加直到能容纳全部人数。
+  for (let rows = 1; rows <= total + 2 && rows <= 81; rows += 2) {
+    const base = Math.floor(total / rows);
+    if (base < 1 || base > cap) continue;
+    const counts = Array(rows).fill(base);
+    let extra = total - base * rows;
+    const r = (rows - 1) / 2;
+    const units = [];
+    for (let d = 1; d < r; d += 1) units.push([r - d, r + d]);
+    units.push('center');
+    for (let d = r; d >= 1; d -= 1) units.push([r - d, r + d]);
+    let centerAdded = 0;
+    let progress = true;
+    while (extra > 0 && progress) {
+      progress = false;
+      for (const unit of units) {
+        if (extra <= 0) break;
+        if (unit === 'center') {
+          if (centerAdded >= 2 || counts[r] >= cap) continue;
+          counts[r] += 1;
+          centerAdded += 1;
+          extra -= 1;
+          progress = true;
+        } else {
+          const [a, b] = unit;
+          if (extra < 2 || counts[a] >= cap || counts[b] >= cap) continue;
+          counts[a] += 1;
+          counts[b] += 1;
+          extra -= 2;
+          progress = true;
+        }
+      }
+    }
+    if (extra === 0 && counts.every((count) => count >= 1 && count <= cap)) {
+      if (!(total >= 5 && counts.some((count) => count === 1))) return counts;
+    }
+  }
+
+  // 兜底：人数无法对称铺开时，按行数均匀分配，保持每行不空、不超上限。
+  const rows = Math.max(1, Math.ceil(total / cap));
+  const base = Math.floor(total / rows);
+  const counts = Array(rows).fill(base);
+  let extra = total - base * rows;
+  const middle = Math.floor((rows - 1) / 2);
+  const order = [];
+  for (let d = 0; d <= middle; d += 1) {
+    order.push(middle + d);
+    order.push(middle - d);
+  }
+  for (const index of order) {
+    if (extra <= 0) break;
+    if (index < 0 || index >= rows || counts[index] >= cap) continue;
+    counts[index] += 1;
+    extra -= 1;
+  }
+  return counts;
+}
+
+function selectedIdentity() {
+  return state.identities.find((item) => identityKey(item) === state.selectedIdentityKey) || null;
+}
+
+function identityCell(item) {
+  const key = identityKey(item);
+  const isAdmin = item.kind === 'admin';
+  const selected = state.selectedIdentityKey === key;
+  const entering = state.enteringIdentityKey === key;
+  const inner = isAdmin
+    ? icon('shield-check', 30)
+    : item.avatar
+      ? `<img src="${avatarSrc(item.id, item.avatar)}" alt="">`
+      : `<span class="hc-initial">${esc((item.name || '?').slice(0, 1))}</span>`;
+  return `<button type="button" class="hc-cell" role="listitem" data-action="pick-identity:${esc(key)}" data-identity-key="${esc(key)}" data-selected="${selected}" data-entering="${entering}" aria-label="${esc(item.name)}${isAdmin ? '，需要密码' : ''}" aria-pressed="${selected}"><span class="hc-ring ${esc(item.color || 'slate')}${isAdmin ? ' is-admin' : ''}">${inner}</span><span class="hc-tip" aria-hidden="true">${esc(item.name)}</span></button>`;
+}
+
+function whoConfirmInner(item) {
+  const detail = item.kind === 'admin' ? '影棚管理 · 需要密码' : (item.role || item.team || '影棚成员');
+  const label = item.kind === 'admin' ? '验证「管理员」密码' : `以「${esc(item.name)}」进入`;
+  return `<div class="who-confirm-info"><strong>${esc(item.name)}</strong><small>${esc(detail)}</small></div><button type="button" class="who-confirm-go" data-action="confirm-identity">${label}</button>`;
+}
+
+function whoConfirmBar() {
+  const item = selectedIdentity();
+  return `<div class="who-confirm-bar" data-open="${!!item}">${item ? whoConfirmInner(item) : ''}</div>`;
+}
+
+function refreshWhoSelection() {
+  document.querySelectorAll('.hc-cell[data-identity-key]').forEach((el) => {
+    const isSelected = el.dataset.identityKey === state.selectedIdentityKey;
+    el.dataset.selected = String(isSelected);
+    el.dataset.entering = String(el.dataset.identityKey === state.enteringIdentityKey);
+    el.setAttribute('aria-pressed', String(isSelected));
+  });
+  const bar = document.querySelector('.who-confirm-bar');
+  if (bar) {
+    const item = selectedIdentity();
+    bar.dataset.open = String(!!item);
+    bar.innerHTML = item ? whoConfirmInner(item) : '';
+  }
+}
+
+async function loadIdentities() {
+  if (state.identitiesLoading) return;
+  state.identitiesLoading = true;
+  state.identitiesError = '';
+  try {
+    const result = await api('/api/identities');
+    state.identities = Array.isArray(result.identities) ? result.identities : [];
+    state.identitiesLoaded = true;
+  } catch (error) {
+    state.identitiesError = error.message || '无法加载人员，请重试';
+  } finally {
+    state.identitiesLoading = false;
+    if (!state.user) render();
+  }
+}
+
+async function enterIdentity(item) {
+  if (!item || state.enteringIdentityKey) return;
+  if (item.kind === 'admin') {
+    state.selectedIdentityKey = '';
+    openAdminLoginModal();
+    return;
+  }
+  const key = identityKey(item);
+  state.enteringIdentityKey = key;
+  refreshWhoSelection();
+  try {
+    const result = await api('/api/session', 'POST', { personId: item.id });
+    state.user = result.user;
+    state.enteringIdentityKey = '';
+    state.selectedIdentityKey = '';
+    if (state.user && state.user.personId) writeLastIdentity(state.user.personId);
+    state.revision = 0;
+    state.loading = true;
+    history.replaceState(null, '', '#home');
+    readHash();
+    render();
+    await load();
+  } catch (error) {
+    state.enteringIdentityKey = '';
+    state.selectedIdentityKey = '';
+    if (error.status === 404) state.identitiesLoaded = false;
+    toast(error.message || '无法进入，请重试', true);
+    render();
+  }
+}
+
+function openAdminLoginModal() {
+  if (state.user) return;
+  state.selectedIdentityKey = '';
+  refreshWhoSelection();
+  state.modal = { kind: 'admin-login', busy: false };
+  modal(
+    '管理员验证',
+    '请输入管理员密码以进入管理视图',
+    `<form id="admin-login-form"><div class="form-grid">${field('password', '管理员密码', '', 'password', true, '', true)}</div>${formActions('进入')}</form>`,
+    'editor-dialog account-dialog admin-auth-dialog',
+  );
+  const form = dialogs.querySelector('#admin-login-form');
+  if (!form) return;
+  const input = form.elements.password;
+  input.autocomplete = 'current-password';
+  setTimeout(() => input.focus(), 30);
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    busyForm(form, async () => {
+      const result = await api('/api/session', 'POST', { role: 'admin', password: form.elements.password.value });
+      state.user = result.user;
       state.revision = 0;
       state.loading = true;
+      closeModal(true);
       history.replaceState(null, '', '#home');
       readHash();
       render();
       await load();
-    } catch (error) {
-      form.querySelector('.form-error').hidden = false;
-      form.querySelector('.form-error').textContent = error.message;
-    } finally {
-      b.disabled = false;
-      b.innerHTML = icon('log-in', 17) + '登录';
-    }
+    });
   });
+}
+
+function login() {
+  if (!state.identitiesLoaded && !state.identitiesLoading && !state.identitiesError) loadIdentities();
+  const items = state.identities;
+  const counts = honeycombLayout(items.length, isMobile() ? 4 : 5);
+  let offset = 0;
+  let prevEffectiveParity = 0;
+  const rowMeta = counts.map((count, index) => {
+    let shift;
+    if (index === 0) {
+      shift = false;
+      prevEffectiveParity = count % 2;
+    } else {
+      shift = (count % 2) === prevEffectiveParity;
+      prevEffectiveParity = (count + (shift ? 1 : 0)) % 2;
+    }
+    const cells = items.slice(offset, offset + count).map(identityCell).join('');
+    offset += count;
+    return { shift, cells };
+  });
+  const hasShift = rowMeta.some((r) => r.shift);
+  const rows = rowMeta.map((r) => `<div class="hc-row" data-shift="${r.shift}" role="presentation">${r.cells}</div>`).join('');
+  const loading = !state.identitiesLoaded && state.identitiesLoading;
+  const failed = !!state.identitiesError;
+  const stage = loading
+    ? '<div class="who-loading">正在载入人员…</div>'
+    : failed
+      ? `<div class="who-error">${icon('circle-alert', 20)}<p>${esc(state.identitiesError)}</p><button type="button" class="secondary-button" data-action="retry-identities">重试</button></div>`
+      : `<div class="honeycomb" data-has-shift="${hasShift}" role="list" aria-label="选择你的身份">${rows}</div>`;
+  app.innerHTML = `<main class="login-page is-who"><div class="login-theme">${appearanceControl()}</div><section class="who-stage"><div class="who-brand">${icon('aperture', 17)}<span>镜间</span></div><h1 class="who-title">你是谁？</h1>${stage}${whoConfirmBar()}</section></main>`;
 }
 
 function bookingSummary(bookings) {
@@ -715,8 +943,8 @@ function render() {
           <div data-slot="sidebar-footer">
             <div class="workspace-user">
               <span class="avatar ${esc(me?.color || 'violet')}">${me?.avatar ? `<img src="${avatarSrc(me.id, me.avatar)}" alt="">` : esc(state.user.name.slice(0, 1))}</span>
-              <div class="workspace-name">${esc(state.user.name)}<small>${esc(state.user.username)}</small></div>
-              ${ib('password', 'key-round', '修改密码')}
+              <div class="workspace-name">${esc(state.user.name)}<small>${esc(userSubtitle(me))}</small></div>
+              ${admin() ? ib('password', 'key-round', '修改密码') : ''}
               ${ib('logout', 'log-out', '退出登录')}
             </div>
           </div>
@@ -898,9 +1126,7 @@ function cell(r, key) {
 
 function actions(r) {
   const e = state.entity;
-  return `${admin() && e === 'people' ? ib('account:' + r.id, 'key-round', '管理' + r.name + '的账号', '管理账号') : ''}${
-    canCreate() && e !== 'bookings' ? ib('copy:' + r.id, 'copy', '以' + r.name + '为模板新建', '以此为模板新建') : ''
-  }${canEdit(r) ? ib('edit:' + r.id, 'pencil', '编辑' + r.name, '编辑记录') : ''}${
+  return `${canCreate() && e !== 'bookings' ? ib('copy:' + r.id, 'copy', '以' + r.name + '为模板新建', '以此为模板新建') : ''}${canEdit(r) ? ib('edit:' + r.id, 'pencil', '编辑' + r.name, '编辑记录') : ''}${
     canDelete(r) ? ib('delete:' + r.id, e === 'bookings' ? 'ban' : 'trash-2', (e === 'bookings' ? '取消预约' : '删除') + r.name, e === 'bookings' ? '取消预约' : '删除记录') : ''
   }`;
 }
@@ -956,7 +1182,7 @@ function roomCard(r) {
 function personCard(p) {
   const history = state.data.bookings.filter((b) => b.personId === p.id);
   const latest = history.filter((b) => Date.parse(b.start) <= Date.now()).sort((a, b) => Date.parse(b.start) - Date.parse(a.start))[0];
-  return `<article class="person-card ${esc(p.color)} ${self(p) ? 'is-self' : ''}" data-card-id="${esc(p.id)}">${orderControls(p)}<div class="person-accent ${esc(p.color)}"></div><div class="person-card-top">${avatar(p, true)}<div class="card-actions">${admin() ? ib('account:' + p.id, 'key-round', '管理' + p.name + '的账号', '管理账号') + ib('copy:' + p.id, 'copy', '以' + p.name + '为模板新建', '以此为模板新建') : ''}${canEdit(p) ? ib('edit:' + p.id, 'pencil', '编辑' + p.name, '编辑记录') : ''}</div></div><h2>${esc(p.name)}${self(p) ? '<i class="self-badge">本人</i>' : ''}<span>${esc(p.role || '未填写')}</span></h2><p class="person-team">${esc(p.team || '未分组')}</p><div class="person-contacts"><div>${icon('mail', 15)}${p.email ? `<a href="mailto:${esc(p.email)}">${esc(p.email)}</a>` : '<span>—</span>'}</div><div>${icon('phone', 15)}${p.phone ? `<a href="tel:${esc(p.phone)}">${esc(p.phone)}</a>` : '<span>—</span>'}</div></div>${p.note ? `<p class="person-note">${esc(p.note)}</p>` : ''}${customDetails(p, 'people')}<div class="person-card-footer"><div><strong>${String(history.length).padStart(2, '0')}</strong><span>累计预约</span></div><div><span>最近使用</span><b>${latest ? dateText(latest.start) : '暂无'}</b></div>${admin() ? ib('delete:' + p.id, 'trash-2', '删除' + p.name) : ''}</div></article>`;
+  return `<article class="person-card ${esc(p.color)} ${self(p) ? 'is-self' : ''}" data-card-id="${esc(p.id)}">${orderControls(p)}<div class="person-accent ${esc(p.color)}"></div><div class="person-card-top">${avatar(p, true)}<div class="card-actions">${admin() ? ib('copy:' + p.id, 'copy', '以' + p.name + '为模板新建', '以此为模板新建') : ''}${canEdit(p) ? ib('edit:' + p.id, 'pencil', '编辑' + p.name, '编辑记录') : ''}</div></div><h2>${esc(p.name)}${self(p) ? '<i class="self-badge">本人</i>' : ''}<span>${esc(p.role || '未填写')}</span></h2><p class="person-team">${esc(p.team || '未分组')}</p><div class="person-contacts"><div>${icon('mail', 15)}${p.email ? `<a href="mailto:${esc(p.email)}">${esc(p.email)}</a>` : '<span>—</span>'}</div><div>${icon('phone', 15)}${p.phone ? `<a href="tel:${esc(p.phone)}">${esc(p.phone)}</a>` : '<span>—</span>'}</div></div>${p.note ? `<p class="person-note">${esc(p.note)}</p>` : ''}${customDetails(p, 'people')}<div class="person-card-footer"><div><strong>${String(history.length).padStart(2, '0')}</strong><span>累计预约</span></div><div><span>最近使用</span><b>${latest ? dateText(latest.start) : '暂无'}</b></div>${admin() ? ib('delete:' + p.id, 'trash-2', '删除' + p.name) : ''}</div></article>`;
 }
 
 /* ==================== 弹窗与单弹窗区间日历 ==================== */
@@ -1760,10 +1986,37 @@ async function runAction(rawAction, triggerEl = null) {
       case 'logout':
         userMenuOpen = false;
         await api('/api/session', 'DELETE');
+        clearLastIdentity();
         state.user = null;
         state.revision = 0;
+        state.selectedIdentityKey = '';
+        state.enteringIdentityKey = '';
+        state.identitiesLoaded = false;
         closeModal(true);
         render();
+        break;
+      case 'pick-identity': {
+        const item = state.identities.find((one) => identityKey(one) === id);
+        if (!item) break;
+        if (lastPointerType === 'touch') {
+          if (state.selectedIdentityKey !== id) {
+            state.selectedIdentityKey = id;
+            refreshWhoSelection();
+            break;
+          }
+        }
+        enterIdentity(item);
+        break;
+      }
+      case 'confirm-identity': {
+        const item = selectedIdentity();
+        if (item) enterIdentity(item);
+        break;
+      }
+      case 'retry-identities':
+        state.identitiesError = '';
+        state.identitiesLoaded = false;
+        loadIdentities();
         break;
       case 'reload':
         await load();
@@ -2169,6 +2422,16 @@ document.addEventListener('click', (event) => {
     userMenuOpen = false;
     refreshUserMenu();
   }
+  if (
+    !state.user &&
+    state.selectedIdentityKey &&
+    !event.target.closest('.hc-cell') &&
+    !event.target.closest('.who-confirm-bar') &&
+    !event.target.closest('.appearance-control')
+  ) {
+    state.selectedIdentityKey = '';
+    refreshWhoSelection();
+  }
 });
 
 document.addEventListener('keydown', (event) => {
@@ -2206,6 +2469,9 @@ app.addEventListener('dblclick', (event) => {
 /* ==================== 时间轴拖拽直约 / 改期 / 拉伸延展 ==================== */
 let tlDrag = null;
 let lastPointerType = 'mouse';
+document.addEventListener('pointerdown', (event) => {
+  lastPointerType = event.pointerType || 'mouse';
+}, { passive: true });
 const onTimeline = () => state.home;
 const dragPill = document.querySelector('#drag-pill');
 
@@ -2500,13 +2766,20 @@ document.addEventListener('visibilitychange', () => { if (!document.hidden && ca
 matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { applyTheme(); if (state.user) render(); });
 matchMedia('(max-width: 767px)').addEventListener('change', () => {
   state.tlScrollLeft = null;
-  if (state.user) render();
+  render();
 });
 window.addEventListener('resize', () => {
   const scrollEl = document.querySelector('#tl-scroll');
   if (scrollEl) syncTimelineViewport(scrollEl);
 });
 applyTheme();
+
+async function enterWorkspace() {
+  state.loading = true;
+  readHash();
+  render();
+  await load();
+}
 
 async function start() {
   const rootCls = document.documentElement.classList;
@@ -2517,16 +2790,25 @@ async function start() {
   try {
     state.user = (await api('/api/session')).user;
     if (state.user) {
-      state.loading = true;
-      readHash();
-      render();
-      await load();
-    } else {
-      render();
+      if (state.user.role !== 'admin' && state.user.personId) writeLastIdentity(state.user.personId);
+      await enterWorkspace();
+      return;
     }
+    const saved = readLastIdentity();
+    if (saved && saved.personId) {
+      try {
+        state.user = (await api('/api/session', 'POST', { personId: saved.personId })).user;
+        writeLastIdentity(state.user.personId);
+        await enterWorkspace();
+        return;
+      } catch (error) {
+        clearLastIdentity();
+      }
+    }
+    render();
   } catch (error) {
-    app.innerHTML = `<main class="login-page"><div class="login-panel"><h1>光影之艺影棚管理</h1><p>${esc(error.message)}</p>${button('reconnect', '重新连接', 'primary-button')}</div></main>`;
-    app.querySelector('button').addEventListener('click', start);
+    app.innerHTML = `<main class="login-page is-who"><section class="who-stage"><div class="who-brand">${icon('aperture', 17)}<span>镜间</span></div><div class="who-error">${icon('circle-alert', 20)}<p>${esc(error.message)}</p><button type="button" class="secondary-button" id="reconnect">重新连接</button></div></section></main>`;
+    app.querySelector('#reconnect')?.addEventListener('click', start);
   }
 }
 

@@ -16,7 +16,7 @@ const validation = require('./lib/validation');
 const { ROOT, DEFAULT_DB, initialize, passwordHash, verifyPassword, tokenHash, initialPasswordPath } = storage;
 const { schema, validate, authorize, Invalid, imageInfo, MAX_AVATAR } = validation;
 
-const AGE = 7 * 24 * 60 * 60;
+const AGE = 365 * 24 * 60 * 60;
 const CONFLICT = '工作区已在其他页面更新。请重新加载最新数据后再保存。';
 const BODY_CAP = 16 * 1024 * 1024;
 const WORKSPACE_LIMIT = 12 * 1000 * 1000;
@@ -225,10 +225,14 @@ function workspaceOf(db) {
 
 function publicUser(db, account) {
   let name = '管理员';
+  let title = '影棚管理';
+  let team = '';
   if (account.role !== 'admin') {
     const person = workspaceOf(db).data.people.find((one) => one.id === account.person_id);
     if (!person) return null;
     name = person.name;
+    title = person.role || '';
+    team = person.team || '';
   }
   return {
     id: account.id,
@@ -236,6 +240,8 @@ function publicUser(db, account) {
     role: account.role,
     personId: account.person_id,
     name,
+    title,
+    team,
     mustChangePassword: !!account.must_change_password,
   };
 }
@@ -383,6 +389,30 @@ function serveStatic(pathname) {
   };
 }
 
+function identitiesRoute(ctx, db) {
+  if (ctx.method !== 'GET' && ctx.method !== 'HEAD') fail(405, '请求方法无效');
+  const identities = workspaceOf(db).data.people.map((person) => ({
+    kind: 'person',
+    id: person.id,
+    name: person.name,
+    role: person.role || '',
+    team: person.team || '',
+    color: person.color || 'slate',
+    avatar: person.avatar || 0,
+  }));
+  identities.push({
+    kind: 'admin',
+    id: 'admin',
+    name: '管理员',
+    role: '影棚管理',
+    team: '',
+    color: 'violet',
+    avatar: 0,
+    requiresPassword: true,
+  });
+  return { body: { identities } };
+}
+
 function sessionRoute(ctx, db) {
   if (ctx.method === 'GET') return { body: { user: currentUser(ctx, db) } };
   if (ctx.method === 'DELETE') {
@@ -392,34 +422,76 @@ function sessionRoute(ctx, db) {
   }
   if (ctx.method !== 'POST') fail(405, '请求方法无效');
   const body = jsonBody(ctx);
-  if (
-    typeof body.username !== 'string' ||
-    typeof body.password !== 'string' ||
-    codePoints(body.username) > 50 ||
-    codePoints(body.password) > 128
-  ) {
-    fail(400, '账号或密码格式不正确');
+
+  // 普通成员：免密选择身份即可进入。
+  if (typeof body.personId === 'string' && body.personId.length > 0) {
+    const pid = body.personId;
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(pid)) fail(400, '人员信息无效');
+    if (!workspaceOf(db).data.people.some((person) => person.id === pid)) {
+      fail(404, '未找到该人员，请刷新页面重试');
+    }
+    let account = db.get('SELECT * FROM users WHERE person_id=?', pid);
+    if (!account) {
+      const uid = crypto.randomBytes(16).toString('hex');
+      const username = 'member_' + crypto.randomBytes(6).toString('hex');
+      db.run(
+        "INSERT INTO users(id,person_id,username,password_hash,role,must_change_password) VALUES (?,?,?,'','user',0)",
+        uid,
+        pid,
+        username,
+      );
+      account = db.get('SELECT * FROM users WHERE id=?', uid);
+    }
+    if (!account) fail(404, '未找到该人员，请刷新页面重试');
+    const user = publicUser(db, account);
+    if (!user) fail(404, '未找到该人员，请刷新页面重试');
+    const token = crypto.randomBytes(32).toString('hex');
+    db.run('DELETE FROM sessions WHERE expires_at<=? OR token_hash=?', now(), tokenHash(ctx.token));
+    db.run('INSERT INTO sessions VALUES (?,?,?)', tokenHash(token), account.id, now() + AGE * 1000);
+    db.commit();
+    return { body: { user }, headers: { 'Set-Cookie': cookieHeader(token) } };
   }
-  const account = db.get('SELECT * FROM users WHERE username=?', body.username.trim().toLowerCase());
-  if (account && account.locked_until > now()) fail(429, '尝试次数过多，请一分钟后重试');
-  let valid = false;
-  if (account) valid = verifyPassword(body.password, account.password_hash);
-  else {
-    passwordHash(body.password);
-    valid = false;
+
+  // 管理员：密码登录；也兼容旧版 username + password 登录。
+  const wantsAdmin = body.role === 'admin' || body.kind === 'admin';
+  const wantsLegacy = typeof body.username === 'string' && body.username.trim() !== '';
+  if (wantsAdmin || wantsLegacy) {
+    if (
+      typeof body.password !== 'string' ||
+      body.password.length === 0 ||
+      codePoints(body.password) > 128
+    ) {
+      fail(400, '请输入管理员密码');
+    }
+    let account;
+    if (wantsAdmin) {
+      account = db.get("SELECT * FROM users WHERE role='admin' ORDER BY id LIMIT 1");
+    } else {
+      if (codePoints(body.username) > 50) fail(400, '账号或密码格式不正确');
+      account = db.get('SELECT * FROM users WHERE username=?', body.username.trim().toLowerCase());
+    }
+    const wrongPassword = wantsAdmin ? '管理员密码不正确' : '账号或密码不正确';
+    if (!account) {
+      passwordHash(body.password);
+      fail(401, wrongPassword);
+    }
+    if (account.locked_until > now()) fail(429, '尝试次数过多，请一分钟后重试');
+    if (!verifyPassword(body.password, account.password_hash)) {
+      attemptFailed(db, account.id);
+      fail(401, wrongPassword);
+    }
+    if (wantsAdmin && account.role !== 'admin') fail(401, wrongPassword);
+    const user = publicUser(db, account);
+    if (!user) fail(401, wrongPassword);
+    const token = crypto.randomBytes(32).toString('hex');
+    db.run('UPDATE users SET failed_attempts=0,locked_until=0 WHERE id=?', account.id);
+    db.run('DELETE FROM sessions WHERE expires_at<=? OR token_hash=?', now(), tokenHash(ctx.token));
+    db.run('INSERT INTO sessions VALUES (?,?,?)', tokenHash(token), account.id, now() + AGE * 1000);
+    db.commit();
+    return { body: { user }, headers: { 'Set-Cookie': cookieHeader(token) } };
   }
-  if (!valid) {
-    if (account) attemptFailed(db, account.id);
-    fail(401, '账号或密码不正确');
-  }
-  const user = publicUser(db, account);
-  if (!user) fail(401, '账号或密码不正确');
-  const token = crypto.randomBytes(32).toString('hex');
-  db.run('UPDATE users SET failed_attempts=0,locked_until=0 WHERE id=?', account.id);
-  db.run('DELETE FROM sessions WHERE expires_at<=? OR token_hash=?', now(), tokenHash(ctx.token));
-  db.run('INSERT INTO sessions VALUES (?,?,?)', tokenHash(token), account.id, now() + AGE * 1000);
-  db.commit();
-  return { body: { user }, headers: { 'Set-Cookie': cookieHeader(token) } };
+
+  fail(400, '请选择一个身份进入');
 }
 
 function workspaceRoute(ctx, db) {
@@ -548,7 +620,8 @@ function passwordRoute(ctx, db) {
 }
 
 function avatarRoute(ctx, db) {
-  const user = requireUser(ctx, db);
+  // 头像读取（GET/HEAD）公开，供「你是谁？」界面直接展示；写入仍需登录。
+  const user = ctx.method === 'POST' || ctx.method === 'DELETE' ? requireUser(ctx, db) : null;
   let pid = ctx.query.get('personId') || '';
   if (ctx.method === 'POST') {
     const raw = ctx.read(MAX_AVATAR + 256 * 1024);
@@ -573,7 +646,7 @@ function avatarRoute(ctx, db) {
     return { body: info };
   }
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(pid)) {
-    if (ctx.method === 'GET') fail(404, '头像不存在');
+    if (ctx.method === 'GET' || ctx.method === 'HEAD') fail(404, '头像不存在');
     fail(400, '人员信息无效');
   }
   if (ctx.method === 'DELETE') {
@@ -584,7 +657,7 @@ function avatarRoute(ctx, db) {
     commitAvatarWorkspace(db, workspace);
     return { body: { ok: true } };
   }
-  if (ctx.method !== 'GET') fail(405, '请求方法无效');
+  if (ctx.method !== 'GET' && ctx.method !== 'HEAD') fail(405, '请求方法无效');
   const parts = db.all('SELECT * FROM avatars WHERE person_id=? ORDER BY seq', pid);
   if (!parts.length) fail(404, '头像不存在');
   const etag = `"${parts[0].updated_at}-${parts.length}"`;
@@ -612,6 +685,9 @@ function route(ctx) {
     switch (ctx.pathname) {
       case '/api/session':
         out = sessionRoute(ctx, db);
+        break;
+      case '/api/identities':
+        out = identitiesRoute(ctx, db);
         break;
       case '/api/workspace':
         out = workspaceRoute(ctx, db);
