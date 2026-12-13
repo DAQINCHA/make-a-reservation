@@ -7,6 +7,7 @@ const os = require('node:os');
 const net = require('node:net');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const zlib = require('node:zlib');
 const { execFileSync, execFile } = require('node:child_process');
 const { DatabaseSync: BackupDatabase } = require('node:sqlite');
 
@@ -120,7 +121,7 @@ function readToken(headers) {
   return '';
 }
 
-function send(res, out, method) {
+function send(res, out, method, reqHeaders = {}) {
   if (res.headersSent) {
     res.end();
     return;
@@ -129,17 +130,31 @@ function send(res, out, method) {
   const payload = Buffer.isBuffer(out.body)
     ? out.body
     : Buffer.from(typeof out.body === 'string' ? out.body : JSON.stringify(out.body), 'utf8');
-  res.writeHead(status, {
-    'Content-Type': out.mime || 'application/json; charset=utf-8',
+  const mime = out.mime || 'application/json; charset=utf-8';
+  const compressible = /^text\/|application\/json|image\/svg\+xml|application\/manifest\+json/i.test(mime);
+  const headers = {
+    'Content-Type': mime,
     'Content-Length': String(payload.length),
     'Cache-Control': 'no-store',
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'same-origin',
-    Connection: 'close',
     ...(out.headers || {}),
-  });
+  };
+  if (compressible) headers.Vary = 'Accept-Encoding';
+  const gzip =
+    compressible &&
+    method !== 'HEAD' &&
+    status !== 304 &&
+    payload.length >= 1024 &&
+    /\bgzip\b/i.test(String(reqHeaders['accept-encoding'] || ''));
+  const body = gzip ? zlib.gzipSync(payload, { level: 6 }) : payload;
+  if (gzip) {
+    headers['Content-Encoding'] = 'gzip';
+    headers['Content-Length'] = String(body.length);
+  }
+  res.writeHead(status, headers);
   if (method === 'HEAD' || status === 304) res.end();
-  else res.end(payload);
+  else res.end(body);
 }
 
 function readBody(req) {
@@ -357,7 +372,7 @@ function parseMultipart(raw, contentType) {
 
 /* ---------------------------------- 路由 ---------------------------------- */
 
-function serveStatic(pathname) {
+function serveStatic(pathname, ctx) {
   if (LEGACY_CSS.has(pathname)) {
     return { body: Buffer.from('/* Legacy import: native.css supplies the required primitives. */'), mime: 'text/css' };
   }
@@ -382,15 +397,24 @@ function serveStatic(pathname) {
   }
   if (!stat.isFile()) fail(404, '文件不存在');
   const mime = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+  const etag = '"' + stat.size + '-' + Math.trunc(stat.mtimeMs) + '"';
+  let cache;
+  if (pathname === '/' || pathname.endsWith('.html')) cache = 'no-cache';
+  else if (ctx && ctx.query.get('v')) cache = 'public, max-age=31536000, immutable';
+  else cache = 'public, max-age=3600';
+  const headers = { 'Content-Security-Policy': CSP, ETag: etag, 'Cache-Control': cache };
+  const servedMime = mime.startsWith('text/') ? mime + '; charset=utf-8' : mime;
+  if (ctx && ctx.headers['if-none-match'] === etag) {
+    return { body: Buffer.alloc(0), status: 304, headers, mime: servedMime };
+  }
   return {
     body: fs.readFileSync(file),
-    headers: { 'Content-Security-Policy': CSP },
-    mime: mime.startsWith('text/') ? mime + '; charset=utf-8' : mime,
+    headers,
+    mime: servedMime,
   };
 }
 
-function identitiesRoute(ctx, db) {
-  if (ctx.method !== 'GET' && ctx.method !== 'HEAD') fail(405, '请求方法无效');
+function identitiesList(db) {
   const identities = workspaceOf(db).data.people.filter((person) => !person.disabled).map((person) => ({
     kind: 'person',
     id: person.id,
@@ -410,11 +434,21 @@ function identitiesRoute(ctx, db) {
     avatar: 0,
     requiresPassword: true,
   });
-  return { body: { identities } };
+  return identities;
+}
+
+function identitiesRoute(ctx, db) {
+  if (ctx.method !== 'GET' && ctx.method !== 'HEAD') fail(405, '请求方法无效');
+  return { body: { identities: identitiesList(db) } };
 }
 
 function sessionRoute(ctx, db) {
-  if (ctx.method === 'GET') return { body: { user: currentUser(ctx, db) } };
+  if (ctx.method === 'GET') {
+    const user = currentUser(ctx, db);
+    if (ctx.query.get('bootstrap') !== '1') return { body: { user } };
+    if (user) return { body: user.mustChangePassword ? { user } : { user, workspace: workspaceOf(db) } };
+    return { body: { user: null, identities: identitiesList(db) } };
+  }
   if (ctx.method === 'DELETE') {
     db.run('DELETE FROM sessions WHERE token_hash=?', tokenHash(ctx.token));
     db.commit();
@@ -422,6 +456,11 @@ function sessionRoute(ctx, db) {
   }
   if (ctx.method !== 'POST') fail(405, '请求方法无效');
   const body = jsonBody(ctx);
+  const bootstrap = ctx.query.get('bootstrap') === '1';
+  const signedIn = (user, token) => ({
+    body: bootstrap && !user.mustChangePassword ? { user, workspace: workspaceOf(db) } : { user },
+    headers: { 'Set-Cookie': cookieHeader(token) },
+  });
 
   // 普通成员：免密选择身份即可进入。
   if (typeof body.personId === 'string' && body.personId.length > 0) {
@@ -449,7 +488,7 @@ function sessionRoute(ctx, db) {
     db.run('DELETE FROM sessions WHERE expires_at<=? OR token_hash=?', now(), tokenHash(ctx.token));
     db.run('INSERT INTO sessions VALUES (?,?,?)', tokenHash(token), account.id, now() + AGE * 1000);
     db.commit();
-    return { body: { user }, headers: { 'Set-Cookie': cookieHeader(token) } };
+    return signedIn(user, token);
   }
 
   // 管理员：密码登录；也兼容旧版 username + password 登录。
@@ -488,7 +527,7 @@ function sessionRoute(ctx, db) {
     db.run('DELETE FROM sessions WHERE expires_at<=? OR token_hash=?', now(), tokenHash(ctx.token));
     db.run('INSERT INTO sessions VALUES (?,?,?)', tokenHash(token), account.id, now() + AGE * 1000);
     db.commit();
-    return { body: { user }, headers: { 'Set-Cookie': cookieHeader(token) } };
+    return signedIn(user, token);
   }
 
   fail(400, '请选择一个身份进入');
@@ -668,7 +707,10 @@ function avatarRoute(ctx, db) {
   const parts = db.all('SELECT * FROM avatars WHERE person_id=? ORDER BY seq', pid);
   if (!parts.length) fail(404, '头像不存在');
   const etag = `"${parts[0].updated_at}-${parts.length}"`;
-  const headers = { 'Cache-Control': 'private, max-age=300', ETag: etag };
+  const headers = {
+    'Cache-Control': ctx.query.get('v') ? 'private, max-age=31536000, immutable' : 'private, max-age=300',
+    ETag: etag,
+  };
   if (ctx.headers['if-none-match'] === etag) return { body: Buffer.alloc(0), status: 304, headers, mime: parts[0].mime };
   const payload = Buffer.concat(parts.map((part) => Buffer.from(part.chunk, 'base64')));
   return { body: payload, headers, mime: parts[0].mime };
@@ -682,7 +724,7 @@ function route(ctx) {
   }
   if (!ctx.pathname.startsWith('/api/')) {
     if (ctx.method !== 'GET' && ctx.method !== 'HEAD') fail(405, '请求方法无效');
-    return serveStatic(ctx.pathname);
+    return serveStatic(ctx.pathname, ctx);
   }
   const mutating = ctx.method !== 'GET' && ctx.method !== 'HEAD';
   const db = new Db(ctx.dbPath);
@@ -920,7 +962,7 @@ function main() {
   const server = http.createServer((request, response) => {
     const respond = (out) => {
       try {
-        send(response, out, request.method);
+        send(response, out, request.method, request.headers);
       } catch (error) {}
     };
     buildContext(request, boundPort, dbPath)

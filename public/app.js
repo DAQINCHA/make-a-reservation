@@ -1,11 +1,11 @@
-import { icons } from './icons.js';
+import { icons } from './icons.js?v=p21';
 import {
   titles, singular, columns, orderedColumns, colors, groups, palette,
   dayKey, timeText, dateText, endDay, allDay, range, bookingStatus,
   roomInfo, roomStatus, compareEnd, reorder, avatarSrc, imageInfo,
   avatarError, mergeRecord, addDays, diffDays, weekdayOf, shortDay,
   bookingOnDay, rangeConflicts,
-} from './domain.js?v=p18';
+} from './domain.js?v=p21';
 
 const app = document.querySelector('#app');
 const dialogs = document.querySelector('#dialogs');
@@ -202,6 +202,16 @@ async function load(quiet = false) {
   }
 }
 
+/* 首屏合并接口直接带回工作区时复用同一套落地逻辑，省掉一次 /api/workspace 往返。 */
+function applyWorkspace(ws) {
+  state.data = ws.data;
+  state.revision = ws.revision;
+  state.error = '';
+  state.connectionError = '';
+  state.lastSync = Date.now();
+  state.loading = false;
+}
+
 async function persist(data, avatarChange, options = {}) {
   if (state.saving) throw Error('正在保存，请稍候');
   const prevSnapshot = options.undo ? structuredClone(state.data) : null;
@@ -250,7 +260,14 @@ function applyTheme() {
   document.documentElement.classList.remove('darkroom');
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   if (themeMeta) {
-    themeMeta.content = glass ? (dark ? '#0c0e18' : '#edf0fa') : (dark ? '#131419' : '#ffffff');
+    const nextColor = glass ? (dark ? '#0c0e18' : '#edf0fa') : (dark ? '#131419' : '#ffffff');
+    if (themeMeta.content !== nextColor) {
+      // iOS WebKit 对已存在的 theme-color 节点有时不重新采样，换成新节点促使其生效。
+      const fresh = document.createElement('meta');
+      fresh.name = 'theme-color';
+      fresh.content = nextColor;
+      themeMeta.replaceWith(fresh);
+    }
   }
 }
 
@@ -582,7 +599,7 @@ async function enterIdentity(item) {
   state.enteringIdentityKey = key;
   refreshWhoSelection();
   try {
-    const result = await api('/api/session', 'POST', { personId: item.id });
+    const result = await api('/api/session?bootstrap=1', 'POST', { personId: item.id });
     state.user = result.user;
     state.enteringIdentityKey = '';
     state.selectedIdentityKey = '';
@@ -590,9 +607,15 @@ async function enterIdentity(item) {
     state.revision = 0;
     state.loading = true;
     history.replaceState(null, '', '#home');
-    readHash();
-    render();
-    await load();
+    if (result.workspace) {
+      applyWorkspace(result.workspace);
+      readHash();
+      render();
+    } else {
+      readHash();
+      render();
+      await load();
+    }
   } catch (error) {
     state.enteringIdentityKey = '';
     state.selectedIdentityKey = '';
@@ -621,15 +644,21 @@ function openAdminLoginModal() {
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     busyForm(form, async () => {
-      const result = await api('/api/session', 'POST', { role: 'admin', password: form.elements.password.value });
+      const result = await api('/api/session?bootstrap=1', 'POST', { role: 'admin', password: form.elements.password.value });
       state.user = result.user;
       state.revision = 0;
       state.loading = true;
       closeModal(true);
       history.replaceState(null, '', '#home');
-      readHash();
-      render();
-      await load();
+      if (result.workspace) {
+        applyWorkspace(result.workspace);
+        readHash();
+        render();
+      } else {
+        readHash();
+        render();
+        await load();
+      }
     });
   });
 }
@@ -2823,18 +2852,36 @@ async function start() {
     setTimeout(() => rootCls.remove('app-enter'), 900);
   }
   try {
-    state.user = (await api('/api/session')).user;
+    const boot = await api('/api/session?bootstrap=1');
+    state.user = boot.user;
     if (state.user) {
       if (state.user.role !== 'admin' && state.user.personId) writeLastIdentity(state.user.personId);
+      if (boot.workspace) {
+        applyWorkspace(boot.workspace);
+        readHash();
+        render();
+        return;
+      }
       await enterWorkspace();
       return;
+    }
+    if (Array.isArray(boot.identities)) {
+      state.identities = boot.identities;
+      state.identitiesLoaded = true;
     }
     const saved = readLastIdentity();
     if (saved && saved.personId) {
       try {
-        state.user = (await api('/api/session', 'POST', { personId: saved.personId })).user;
+        const result = await api('/api/session?bootstrap=1', 'POST', { personId: saved.personId });
+        state.user = result.user;
         writeLastIdentity(state.user.personId);
-        await enterWorkspace();
+        if (result.workspace) {
+          applyWorkspace(result.workspace);
+          readHash();
+          render();
+        } else {
+          await enterWorkspace();
+        }
         return;
       } catch (error) {
         clearLastIdentity();
