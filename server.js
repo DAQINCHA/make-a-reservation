@@ -491,10 +491,9 @@ function sessionRoute(ctx, db) {
     return signedIn(user, token);
   }
 
-  // 管理员：密码登录；也兼容旧版 username + password 登录。
+  // 管理员：密码登录。
   const wantsAdmin = body.role === 'admin' || body.kind === 'admin';
-  const wantsLegacy = typeof body.username === 'string' && body.username.trim() !== '';
-  if (wantsAdmin || wantsLegacy) {
+  if (wantsAdmin) {
     if (
       typeof body.password !== 'string' ||
       body.password.length === 0 ||
@@ -502,14 +501,8 @@ function sessionRoute(ctx, db) {
     ) {
       fail(400, '请输入管理员密码');
     }
-    let account;
-    if (wantsAdmin) {
-      account = db.get("SELECT * FROM users WHERE role='admin' ORDER BY id LIMIT 1");
-    } else {
-      if (codePoints(body.username) > 50) fail(400, '账号或密码格式不正确');
-      account = db.get('SELECT * FROM users WHERE username=?', body.username.trim().toLowerCase());
-    }
-    const wrongPassword = wantsAdmin ? '管理员密码不正确' : '账号或密码不正确';
+    const account = db.get("SELECT * FROM users WHERE role='admin' ORDER BY id LIMIT 1");
+    const wrongPassword = '管理员密码不正确';
     if (!account) {
       passwordHash(body.password);
       fail(401, wrongPassword);
@@ -519,7 +512,7 @@ function sessionRoute(ctx, db) {
       attemptFailed(db, account.id);
       fail(401, wrongPassword);
     }
-    if (wantsAdmin && account.role !== 'admin') fail(401, wrongPassword);
+    if (account.role !== 'admin') fail(401, wrongPassword);
     const user = publicUser(db, account);
     if (!user) fail(401, wrongPassword);
     const token = crypto.randomBytes(32).toString('hex');
@@ -589,44 +582,6 @@ function workspaceRoute(ctx, db) {
   }
   db.commit();
   return { body: { data, revision: revision + 1 } };
-}
-
-function accountsRoute(ctx, db) {
-  requireUser(ctx, db, { admin: true });
-  const pid = ctx.query.get('personId') || '';
-  if (ctx.method === 'GET') {
-    const account = db.get('SELECT username FROM users WHERE person_id=?', pid);
-    return { body: { account: account ? { username: account.username } : null } };
-  }
-  if (ctx.method !== 'POST') fail(405, '请求方法无效');
-  const body = jsonBody(ctx);
-  if (!['personId', 'username', 'password'].every((key) => typeof body[key] === 'string')) {
-    fail(400, '请填写账号和密码');
-  }
-  const name = body.username.trim().toLowerCase();
-  const password = body.password;
-  if (!/^\S{2,50}$/.test(name)) fail(400, '账号需为 2–50 个字符，不能包含空格');
-  if (password && !(codePoints(password) >= 4 && codePoints(password) <= 128)) fail(400, '密码需为 4–128 个字符');
-  if (!workspaceOf(db).data.people.some((person) => person.id === body.personId)) {
-    fail(404, '人员不存在，请刷新后重试');
-  }
-  const existing = db.get('SELECT * FROM users WHERE person_id=?', body.personId);
-  if (!existing && !password) fail(400, '首次设置账号时必须填写密码');
-  if (db.get('SELECT id FROM users WHERE username=? AND (person_id IS NULL OR person_id!=?)', name, body.personId)) {
-    fail(409, '该账号已被使用');
-  }
-  const uid = existing ? existing.id : crypto.randomBytes(16).toString('hex');
-  const hashed = password ? passwordHash(password) : existing.password_hash;
-  db.run(
-    "INSERT INTO users(id,person_id,username,password_hash,role) VALUES (?,?,?,?,'user') ON CONFLICT(person_id) DO UPDATE SET username=excluded.username,password_hash=excluded.password_hash,failed_attempts=0,locked_until=0",
-    uid,
-    body.personId,
-    name,
-    hashed,
-  );
-  db.run('DELETE FROM sessions WHERE user_id=?', uid);
-  db.commit();
-  return { body: { account: { username: name } } };
 }
 
 function passwordRoute(ctx, db) {
@@ -740,9 +695,6 @@ function route(ctx) {
         break;
       case '/api/workspace':
         out = workspaceRoute(ctx, db);
-        break;
-      case '/api/accounts':
-        out = accountsRoute(ctx, db);
         break;
       case '/api/password':
         out = passwordRoute(ctx, db);

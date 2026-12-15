@@ -1787,42 +1787,6 @@ async function reloadModal() {
   }
 }
 
-async function accountEditor(p) {
-  state.modal = { kind: 'account', person: p, busy: false };
-  modal(
-    p.name + '的登录账号',
-    '修改后需重新登录。',
-    `<form id="account-form"><div class="form-grid">${field('username', '账号', '', 'text', true, '', true)}${field('password', '密码', '', 'password', true, '至少 4 个字符', true)}</div>${formActions('正在加载…')}</form>`,
-    'editor-dialog account-dialog',
-  );
-  const form = dialogs.querySelector('form');
-  form.querySelectorAll('input,button').forEach((el) => (el.disabled = true));
-  try {
-    const { account } = await api('/api/accounts?personId=' + encodeURIComponent(p.id));
-    if (state.modal?.person !== p) return;
-    form.elements.username.value = account?.username || '';
-    form.elements.username.minLength = 2;
-    form.elements.username.maxLength = 50;
-    form.elements.password.minLength = 4;
-    form.elements.password.required = !account;
-    form.elements.password.placeholder = account ? '留空则保留原密码' : '至少 4 个字符';
-    form.elements.password.closest('label').querySelector('span').textContent = account ? '新密码' : '密码';
-  } catch (error) {
-    showError(error);
-  } finally {
-    form.querySelectorAll('input,button').forEach((el) => (el.disabled = false));
-    form.querySelector('[type="submit"]').textContent = '保存账号';
-  }
-  form.addEventListener('submit', (event) => {
-    event.preventDefault();
-    busyForm(form, async () => {
-      await api('/api/accounts', 'POST', { personId: p.id, ...Object.fromEntries(new FormData(form)) });
-      toast('账号已更新');
-      closeModal(true);
-    });
-  });
-}
-
 function passwordEditor() {
   state.modal = { kind: 'password', busy: false };
   modal(
@@ -2325,9 +2289,6 @@ async function runAction(rawAction, triggerEl = null) {
         await persist(snap, undefined, { message: '已撤销' });
         break;
       }
-      case 'account':
-        if (admin() && r) await accountEditor(r);
-        break;
       case 'password':
         if (userMenuOpen) { userMenuOpen = false; refreshUserMenu(); }
         passwordEditor();

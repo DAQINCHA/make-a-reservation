@@ -103,8 +103,8 @@
 
 /* Account access uses the existing workspace theme. */
 .login-page{min-height:100dvh;display:grid;place-items:center;padding:24px;background:var(--background)}
-.login-theme{position:fixed;right:24px;top:20px}.login-panel{width:100%;max-width:400px;padding:32px;border:1px solid var(--border);border-radius:var(--radius-unified);background:var(--card);box-shadow:0 10px 36px #00000008}
-.login-panel>.brand-mark{width:44px;height:44px;margin-bottom:20px}.login-panel h1{font-size:23px;color:var(--foreground);line-height:1.5;margin:0}.login-panel>p{font-size:14px;color:var(--muted-foreground);margin:8px 0 24px}
+.login-panel{width:100%;max-width:400px;padding:32px;border:1px solid var(--border);border-radius:var(--radius-unified);background:var(--card);box-shadow:0 10px 36px #00000008}
+.login-panel h1{font-size:23px;color:var(--foreground);line-height:1.5;margin:0}.login-panel>p{font-size:14px;color:var(--muted-foreground);margin:8px 0 24px}
 .login-panel form{display:flex;flex-direction:column;gap:18px}.login-panel .primary-button{width:100%;margin-top:4px}.login-panel input{font-size:16px}.login-panel .form-error{margin:0}.account-dialog{max-width:440px!important}
 .workspace-user .workspace-name{flex:1;min-width:0}.workspace-user .workspace-name small{overflow-wrap:anywhere;font-size:11px}.workspace-user>.icon-button{flex-shrink:0}
 @media(max-width:600px){
@@ -239,7 +239,6 @@
 .brand-mark{border-radius:0;-webkit-mask:url('/icons/brand-mask.svg') center/100% 100% no-repeat;mask:url('/icons/brand-mask.svg') center/100% 100% no-repeat}
 }
 .brand-image{display:block;width:39px;height:39px;flex-shrink:0}
-.login-panel>.brand-image{width:44px;height:44px;margin-bottom:20px}
 
 /* ---------- 氛围与微动效：登录极光、品牌光晕、入场与过渡动画 ----------
    全部动画受全局 prefers-reduced-motion 规则管控。 */
@@ -247,8 +246,6 @@
 .login-page{background-image:radial-gradient(42% 36% at 10% 8%,rgba(150,128,255,.16),transparent 70%),radial-gradient(40% 34% at 92% 6%,rgba(96,188,255,.13),transparent 72%),radial-gradient(42% 38% at 88% 94%,rgba(255,150,198,.11),transparent 74%),radial-gradient(38% 34% at 6% 92%,rgba(120,226,205,.11),transparent 72%)}
 .dark .login-page{background-image:radial-gradient(46% 40% at 10% 6%,rgba(112,86,232,.24),transparent 70%),radial-gradient(44% 38% at 94% 4%,rgba(30,120,196,.20),transparent 72%),radial-gradient(46% 42% at 90% 96%,rgba(158,44,126,.18),transparent 74%),radial-gradient(44% 40% at 4% 94%,rgba(18,142,152,.16),transparent 72%)}
 html.glass .login-page{background-image:none}
-/* 登录品牌：光圈放大并加暖光晕 */
-.login-panel>.brand-image{width:56px;height:56px;margin-bottom:22px;filter:drop-shadow(0 8px 20px rgba(118,98,209,.38))}
 /* 首次加载：卡片与表格行错峰浮现（900ms 后移除类，交互不重放） */
 @keyframes card-in{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
 html.app-enter .stat-card,html.app-enter .space-card,html.app-enter .person-card,html.app-enter .records-table tbody tr{animation:card-in .45s cubic-bezier(.22,.68,.32,1) both}

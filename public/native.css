@@ -16,15 +16,6 @@ button.stat-card:active{transform:translateY(0)}
 html.glass button.stat-card:hover{box-shadow:0 16px 34px rgba(31,38,80,.16)}
 html.glass.dark button.stat-card:hover{box-shadow:0 16px 34px rgba(0,0,0,.5)}
 
-/* 登录页：品牌名大字 + 副标题的层级排版 */
-.login-panel h1.login-brand{font-size:34px;font-weight:650;letter-spacing:7px;line-height:1.25;margin:0 0 6px;color:var(--foreground)}
-.login-panel p.login-subtitle{font-size:13px;letter-spacing:1.4px;color:var(--muted-foreground);margin:0 0 30px}
-.login-panel p.login-hint{font-size:13px;color:var(--muted-foreground);margin:0 0 16px}
-@media(max-width:440px){
-  .login-panel h1.login-brand{font-size:29px;letter-spacing:5px}
-  .login-panel p.login-subtitle{font-size:12px;letter-spacing:1px;margin-bottom:26px}
-}
-
 /* 触屏下拉：桌面隐藏，小屏由 app.js 渲染成大号选项列表 */
 .touch-select{display:none}
 dialog.touch-sheet{position:fixed;inset:auto 0 24px 0;margin:0 auto;width:min(380px,calc(100vw - 48px));max-height:min(80dvh,560px);overflow:auto;border:1px solid var(--border);border-radius:var(--radius-unified);padding:12px 14px calc(14px + env(safe-area-inset-bottom));background:var(--popover);color:var(--popover-foreground);box-shadow:0 18px 48px rgba(20,16,45,.22)}
