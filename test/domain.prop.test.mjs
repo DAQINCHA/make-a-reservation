@@ -308,6 +308,12 @@ test('B11 时间轴日期工具：互逆、闰年跨月、shortRoomName 非空',
 
 test('B13 三方合并基础属性：不相交可交换、同字段不同值抛错、相同值收敛', () => {
   const fields = ['name', 'roomId', 'personId', 'start', 'end', 'status', 'note'];
+  const plainFields = fields.filter((field) => field !== 'start' && field !== 'end');
+  const freshRange = (rng) => {
+    const startMs = Date.UTC(2026, 0, 1) + Math.floor(rng() * 1000) * 3600000;
+    const endMs = startMs + (1 + Math.floor(rng() * 48)) * 3600000;
+    return [new Date(startMs).toISOString(), new Date(endMs).toISOString()];
+  };
   const text = (rng, prefix) => {
     const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
     let out = prefix;
@@ -317,7 +323,10 @@ test('B13 三方合并基础属性：不相交可交换、同字段不同值抛�
   };
   const baseRecord = (rng) => {
     const record = { id: 'rec1', extra: { k1: text(rng, 'b1-'), k2: text(rng, 'b2-') } };
-    for (const field of fields) record[field] = `${field}-base-${Math.floor(rng() * 1e6)}`;
+    for (const field of plainFields) record[field] = `${field}-base-${Math.floor(rng() * 1e6)}`;
+    const [start, end] = freshRange(rng);
+    record.start = start;
+    record.end = end;
     return record;
   };
 
@@ -328,7 +337,14 @@ test('B13 三方合并基础属性：不相交可交换、同字段不同值抛�
       const latest = structuredClone(base);
       const editA = [];
       const editB = [];
-      const shuffled = fields.slice().sort(() => rng() - 0.5);
+      if (rng() < 0.4) {
+        const [start, end] = freshRange(rng);
+        const target = rng() < 0.5 ? { record: draft, edits: editA } : { record: latest, edits: editB };
+        target.record.start = start;
+        target.record.end = end;
+        target.edits.push(['field', 'start', start], ['field', 'end', end]);
+      }
+      const shuffled = plainFields.slice().sort(() => rng() - 0.5);
       for (const field of shuffled) {
         const pick = rng();
         if (pick < 0.35) {
@@ -351,7 +367,7 @@ test('B13 三方合并基础属性：不相交可交换、同字段不同值抛�
       }
       const used = new Set(editA.concat(editB).map(([kind, key]) => `${kind}:${key}`));
       if (!editA.length) {
-        const free = ['note', 'status', ...fields].find((key) => !used.has(`field:${key}`)) || ['k1', 'k2'].find((key) => !used.has(`extra:${key}`));
+        const free = plainFields.find((key) => !used.has(`field:${key}`)) || ['k1', 'k2'].find((key) => !used.has(`extra:${key}`));
         if (free) {
           if (free === 'k1' || free === 'k2') {
             draft.extra[free] = text(rng, 'a-');
@@ -365,7 +381,7 @@ test('B13 三方合并基础属性：不相交可交换、同字段不同值抛�
         }
       }
       if (!editB.length) {
-        const free = ['status', 'name', ...fields].find((key) => !used.has(`field:${key}`)) || ['k1', 'k2'].find((key) => !used.has(`extra:${key}`));
+        const free = plainFields.find((key) => !used.has(`field:${key}`)) || ['k1', 'k2'].find((key) => !used.has(`extra:${key}`));
         if (free) {
           if (free === 'k1' || free === 'k2') {
             latest.extra[free] = text(rng, 'b-');
@@ -428,11 +444,23 @@ test('B13 三方合并基础属性：不相交可交换、同字段不同值抛�
       const latest = structuredClone(base);
       const useExtra = rng() < 0.4;
       const field = useExtra ? (rng() < 0.5 ? 'k1' : 'k2') : fields[Math.floor(rng() * fields.length)];
-      const same = text(rng, 'same-');
+      let same;
       if (useExtra) {
+        same = text(rng, 'same-');
         draft.extra[field] = same;
         latest.extra[field] = same;
+      } else if (field === 'start') {
+        const endMs = Date.parse(base.end);
+        same = new Date(endMs - (1 + Math.floor(rng() * 72)) * 3600000).toISOString();
+        draft.start = same;
+        latest.start = same;
+      } else if (field === 'end') {
+        const startMs = Date.parse(base.start);
+        same = new Date(startMs + (1 + Math.floor(rng() * 72)) * 3600000).toISOString();
+        draft.end = same;
+        latest.end = same;
       } else {
+        same = text(rng, 'same-');
         draft[field] = same;
         latest[field] = same;
       }
@@ -480,5 +508,110 @@ test('B14 图片头解析：domain.imageInfo 与 validation.imageInfo 完全一�
   P.forall('B14 JPEG', [P.validJpeg(jpegDims[0], jpegDims[1])], (bytes) => check(bytes, 'image/jpeg'));
   P.forall('B14 随机噪声字节流', [P.randomBytes(0, 256)], (bytes) => {
     check(bytes, null);
+  });
+});
+
+test('C1 交叉修改 start/end 不会拼出非法预约', () => {
+  const iso = (day) => new Date(Date.UTC(2026, 0, 1 + day) - 8 * 3600000).toISOString();
+  const makeBase = () => ({
+    id: 'b1',
+    name: '拍摄',
+    roomId: 'r1',
+    personId: 'p1',
+    note: '',
+    extra: {},
+    start: iso(0),
+    end: iso(2),
+  });
+  const gen = {
+    gen(rng) {
+      const mode = Math.floor(rng() * 3);
+      const base = makeBase();
+      const draft = structuredClone(base);
+      const latest = structuredClone(base);
+      if (mode === 0) {
+        draft.start = iso(1 + Math.floor(rng() * 10));
+        latest.end = iso(3 + Math.floor(rng() * 8));
+      } else if (mode === 1) {
+        latest.start = iso(1 + Math.floor(rng() * 10));
+        draft.end = iso(3 + Math.floor(rng() * 8));
+      } else {
+        const endDay = Math.floor(rng() * 6);
+        const startDay = endDay + Math.floor(rng() * 3);
+        draft.start = iso(startDay);
+        draft.end = iso(endDay);
+      }
+      return { base, draft, latest };
+    },
+    boundaries: () => {
+      const base = makeBase();
+      const cases = [];
+      const add = (mutate) => {
+        const draft = structuredClone(base);
+        const latest = structuredClone(base);
+        mutate(draft, latest);
+        cases.push({ base, draft, latest });
+      };
+      add((draft, latest) => {
+        draft.start = iso(5);
+        latest.end = iso(6);
+      });
+      add((draft, latest) => {
+        draft.end = iso(6);
+        latest.start = iso(5);
+      });
+      add((draft) => {
+        draft.start = iso(3);
+        draft.end = iso(3);
+      });
+      return cases;
+    },
+    shrink: () => [],
+  };
+  P.forall('C1 start/end 冲突', [gen], ({ base, draft, latest }) => {
+    let thrown = null;
+    try {
+      domain.mergeRecord(base, draft, latest);
+    } catch (error) {
+      thrown = error;
+    }
+    assert.ok(thrown, '应抛出冲突错误而不是拼出非法预约');
+    assert.match(thrown.message, /也被其他人修改/);
+    assert.match(thrown.message, /开始日期/);
+    assert.match(thrown.message, /结束日期/);
+    const startMs = Date.parse(draft.start);
+    const endMs = Date.parse(draft.end);
+    assert.ok(Number.isFinite(startMs) && Number.isFinite(endMs));
+  });
+});
+
+test('C2 删除可选键不复活旧值', () => {
+  const keys = ['avatar', 'disabled', 'blocked', 'note', 'status'];
+  const valueFor = (key) => (key === 'avatar' ? 7 : key === 'disabled' || key === 'blocked' ? true : `${key}-old`);
+  const gen = {
+    gen(rng) {
+      const key = keys[Math.floor(rng() * keys.length)];
+      const base = { id: 'rec1', name: '记录', extra: { k1: 'base-extra' } };
+      base[key] = valueFor(key);
+      const draft = structuredClone(base);
+      delete draft[key];
+      const latest = structuredClone(base);
+      latest.extra.k1 = 'latest-extra';
+      return { base, draft, latest, key };
+    },
+    boundaries: () =>
+      keys.map((key) => {
+        const base = { id: 'rec1', name: '记录', extra: {} };
+        base[key] = valueFor(key);
+        const draft = structuredClone(base);
+        delete draft[key];
+        return { base, draft, latest: structuredClone(base), key };
+      }),
+    shrink: () => [],
+  };
+  P.forall('C2 删除可选键', [gen], ({ base, draft, latest, key }) => {
+    const merged = domain.mergeRecord(base, draft, latest);
+    assert.equal(Object.prototype.hasOwnProperty.call(merged, key), false, `${key} 被复活为 ${JSON.stringify(merged[key])}`);
+    assert.equal(merged.name, base.name);
   });
 });

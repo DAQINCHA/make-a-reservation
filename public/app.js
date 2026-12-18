@@ -569,8 +569,8 @@ function honeycombLayout(n, maxCols) {
   const counts = Array(rows).fill(base);
   let extra = total - base * rows;
   const middle = Math.floor((rows - 1) / 2);
-  const order = [];
-  for (let d = 0; d <= middle; d += 1) {
+  const order = [middle];
+  for (let d = 1; d <= Math.max(middle, rows - 1 - middle); d += 1) {
     order.push(middle + d);
     order.push(middle - d);
   }

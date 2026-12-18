@@ -538,7 +538,7 @@ function workspaceRoute(ctx, db) {
   const revision = body.revision;
   if (!Number.isInteger(revision) || !(revision >= 1 && revision <= 9007199254740991)) fail(400, '无效的数据版本');
   if (revision !== current.revision) fail(409, CONFLICT);
-  const forbidden = authorize(data, current.data, user);
+  const forbidden = authorize(data, current.data, user, { avatarChange: body.avatarChange });
   if (forbidden) fail(403, forbidden);
   validate(data, current.data);
   if ('avatarChange' in body) {
@@ -756,15 +756,56 @@ function loadEnvFile(file) {
   }
 }
 
+function parseHostPort(value) {
+  const text = String(value || "").split(",")[0].trim().toLowerCase();
+  if (!text) return null;
+  let hostname = "";
+  let port = "";
+  if (text.startsWith("[")) {
+    const close = text.indexOf("]");
+    if (close === -1) return null;
+    hostname = text.slice(1, close);
+    const rest = text.slice(close + 1);
+    if (rest) {
+      if (!rest.startsWith(":") || rest.length === 1) return null;
+      port = rest.slice(1);
+    }
+  } else {
+    const first = text.indexOf(":");
+    const last = text.lastIndexOf(":");
+    if (first !== -1) {
+      if (first !== last) return null;
+      hostname = text.slice(0, last);
+      port = text.slice(last + 1);
+      if (!port) return null;
+    } else {
+      hostname = text;
+    }
+  }
+  if (!hostname || (port && !/^\d+$/.test(port))) return null;
+  return { hostname, port };
+}
+
 function originAllowed(origin, headers) {
   const list = (process.env.RESERVATION_ALLOWED_ORIGINS || "").split(",").map((item) => item.trim()).filter(Boolean);
   if (list.includes(origin)) return true;
-  const hostName = (value) => String(value || "").split(",")[0].trim().toLowerCase().replace(/:\d+$/, "");
-  let originName = "";
-  try { originName = new URL(origin).hostname.toLowerCase(); } catch (error) {}
-  const candidates = [headers.host, headers["x-forwarded-host"]].map(hostName).filter(Boolean);
-  if (originName && candidates.includes(originName)) return true;
-  console.warn(`  拒绝来源 ${origin}（Host: ${headers.host || "-"}，X-Forwarded-Host: ${headers["x-forwarded-host"] || "-"}）`);
+  let url = null;
+  try { url = new URL(origin); } catch (error) {}
+  const originHost = url ? url.hostname.toLowerCase().replace(/^\[/, "").replace(/\]$/, "") : "";
+  const originPort = url ? (url.port || (url.protocol === "https:" ? "443" : url.protocol === "http:" ? "80" : "")) : "";
+  if (originHost && originPort) {
+    const safe = headers || {};
+    const candidates = [safe.host, safe["x-forwarded-host"]].map(parseHostPort).filter(Boolean);
+    for (const candidate of candidates) {
+      if (candidate.hostname !== originHost) continue;
+      if (candidate.port) {
+        if (candidate.port === originPort) return true;
+      } else if (originPort === "80" || originPort === "443") {
+        return true;
+      }
+    }
+  }
+  console.warn(`  拒绝来源 ${origin}（Host: ${(headers && headers.host) || "-"}，X-Forwarded-Host: ${(headers && headers["x-forwarded-host"]) || "-"}）`);
   return false;
 }
 
@@ -966,4 +1007,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { route, send, buildContext, hostAllowed, lanAddresses };
+module.exports = { route, send, buildContext, hostAllowed, lanAddresses, originAllowed, backupDatabase, databaseSignature };

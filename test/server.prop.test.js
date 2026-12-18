@@ -6,6 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const zlib = require('node:zlib');
 const { Readable } = require('node:stream');
+const { DatabaseSync } = require('node:sqlite');
 const storage = require('../lib/storage.js');
 const validation = require('../lib/validation.js');
 const server = require('../server.js');
@@ -664,4 +665,337 @@ test('I4 普通用户越权：改房间/他人/字段/别人预约/顺序全部 
     assert.equal(res.status, 403, `${name} 应返回 403，实际 ${res.status} ${JSON.stringify(res.body)}`);
   }
   assert.equal(request(db.dbPath, 'GET', '/api/workspace', { token: p1.token }).body.revision, state.revision);
+});
+
+test('C3 头像只能通过头像接口修改', () => {
+  const db = createDb();
+  const p1 = loginPerson(db, 'p1');
+  const initial = request(db.dbPath, 'GET', '/api/workspace', { token: p1.token });
+  assert.equal(initial.status, 200);
+  const revision = initial.body.revision;
+  const data = initial.body.data;
+
+  P.forall(
+    'C3 篡改自身头像被拒',
+    [P.int(1, 1000000)],
+    (avatar) => {
+      const tampered = structuredClone(data);
+      tampered.people.find((person) => person.id === 'p1').avatar = avatar;
+      const res = request(db.dbPath, 'PUT', '/api/workspace', {
+        token: p1.token,
+        body: { data: tampered, revision },
+      });
+      assert.equal(res.status, 403, JSON.stringify(res.body));
+      assert.match(res.body.error, /只能通过头像接口修改头像/);
+    },
+    { runs: 12 },
+  );
+
+  const png = Buffer.alloc(33);
+  Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(png, 0);
+  png.write('IHDR', 12, 'latin1');
+  png.writeUInt32BE(1, 16);
+  png.writeUInt32BE(1, 20);
+  png[24] = 8;
+  png[25] = 6;
+  const uploaded = request(db.dbPath, 'PUT', '/api/workspace', {
+    token: p1.token,
+    body: {
+      data,
+      revision,
+      avatarChange: { personId: 'p1', base64: png.toString('base64'), mime: 'image/png' },
+    },
+  });
+  assert.equal(uploaded.status, 200, JSON.stringify(uploaded.body));
+  const avatar = uploaded.body.data.people.find((person) => person.id === 'p1').avatar;
+  assert.ok(Number.isInteger(avatar) && avatar > 0);
+
+  const removed = request(db.dbPath, 'PUT', '/api/workspace', {
+    token: p1.token,
+    body: {
+      data: uploaded.body.data,
+      revision: uploaded.body.revision,
+      avatarChange: { personId: 'p1', remove: true },
+    },
+  });
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.equal('avatar' in removed.body.data.people.find((person) => person.id === 'p1'), false);
+});
+
+test('C4 非法日历日期、空白字段名、空白面积均被拒 400', () => {
+  const db = createDb();
+  const admin = loginAdmin(db);
+  const base = sampleWorkspace();
+  const put = (data) =>
+    request(db.dbPath, 'PUT', '/api/workspace', {
+      token: admin.token,
+      body: { data, revision: 1 },
+    });
+
+  const dateGen = {
+    gen(rng) {
+      const year = String(2000 + Math.floor(rng() * 50)).padStart(4, '0');
+      const pick = Math.floor(rng() * 3);
+      if (pick === 0) {
+        const month = String(13 + Math.floor(rng() * 87)).padStart(2, '0');
+        return `${year}-${month}-${String(1 + Math.floor(rng() * 28)).padStart(2, '0')}`;
+      }
+      if (pick === 1) {
+        const month = String(1 + Math.floor(rng() * 12)).padStart(2, '0');
+        return `${year}-${month}-00`;
+      }
+      const monthNum = 1 + Math.floor(rng() * 12);
+      const maxDay = new Date(Date.UTC(Number(year), monthNum, 0)).getUTCDate();
+      const day = maxDay + 1 + Math.floor(rng() * 5);
+      return `${year}-${String(monthNum).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+    },
+    boundaries: () => [
+      '2026-02-30',
+      '2026-02-31',
+      '2026-04-31',
+      '2026-13-01',
+      '9999-99-99',
+      '2026-00-10',
+      '2026-01-00',
+      '2024-02-30',
+      '2026-06-31',
+    ],
+    shrink: () => [],
+  };
+  P.forall('C4 非法日历日期', [dateGen], (date) => {
+    const data = structuredClone(base);
+    data.fields.rooms = [{ id: 'd1', name: '拍摄日', type: 'date' }];
+    data.rooms[0].extra = { d1: date };
+    const res = put(data);
+    assert.equal(res.status, 400, JSON.stringify(res.body));
+    assert.match(res.body.error, /日期/);
+  });
+
+  const blankNameGen = {
+    gen(rng) {
+      const length = Math.floor(rng() * 8);
+      let out = '';
+      for (let i = 0; i < length; i += 1) out += [' ', '\t'][Math.floor(rng() * 2)];
+      return out;
+    },
+    boundaries: () => ['', ' ', '   ', '\t', '\n', ' \t '],
+    shrink: () => [],
+  };
+  P.forall('C4 空白字段名', [blankNameGen], (name) => {
+    const data = structuredClone(base);
+    data.fields.rooms = [{ id: 'f1', name, type: 'text' }];
+    const res = put(data);
+    assert.equal(res.status, 400, JSON.stringify(res.body));
+  });
+
+  const blankAreaGen = {
+    gen(rng) {
+      const length = 1 + Math.floor(rng() * 8);
+      let out = '';
+      for (let i = 0; i < length; i += 1) out += [' ', '\t'][Math.floor(rng() * 2)];
+      return out;
+    },
+    boundaries: () => [' ', '   ', '\t', ' \t '],
+    shrink: () => [],
+  };
+  P.forall('C4 空白面积', [blankAreaGen], (area) => {
+    const data = structuredClone(base);
+    data.rooms[0].area = area;
+    const res = put(data);
+    assert.equal(res.status, 400, JSON.stringify(res.body));
+    assert.match(res.body.error, /面积/);
+  });
+});
+
+test('C5 Origin 同主机不同端口拒绝，同端口与默认端口放行', () => {
+  const db = createDb();
+  const previous = process.env.RESERVATION_ALLOWED_ORIGINS;
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  try {
+    process.env.RESERVATION_ALLOWED_ORIGINS = '';
+    const labelGen = P.str(2, 12, 'abcdefghijklmnopqrstuvwxyz0123456789');
+    P.forall(
+      'C5 端口校验',
+      [labelGen, P.int(1024, 30000), P.int(1, 500)],
+      (name, port, offset) => {
+        const host = `studio-${name}.local`;
+        const otherPort = port + offset;
+        const post = (headers) =>
+          request(db.dbPath, 'POST', '/api/session', { headers: { ...headers, origin: headers.origin }, body: {} });
+        assert.equal(
+          post({ host: `${host}:${port}`, origin: `http://${host}:${otherPort}` }).status,
+          403,
+        );
+        assert.equal(
+          post({ host: `${host}:${port}`, origin: `http://${host}:${port}` }).status,
+          400,
+        );
+        assert.equal(post({ host, origin: `http://${host}` }).status, 400);
+        assert.equal(post({ host, origin: `https://${host}` }).status, 400);
+        assert.equal(
+          post({ host: '127.0.0.1:3288', 'x-forwarded-host': host, origin: `https://${host}` }).status,
+          400,
+        );
+      },
+      { runs: 12 },
+    );
+    assert.equal(server.originAllowed('https://studio.local', { host: 'studio.local:8443' }), false);
+    assert.equal(server.originAllowed('http://studio.local', { host: 'studio.local:80' }), true);
+    assert.equal(server.originAllowed('https://studio.local', { host: 'studio.local:443' }), true);
+    assert.equal(server.originAllowed('http://studio.local:8080', { host: 'studio.local' }), false);
+    assert.equal(server.originAllowed('http://[::1]:3288', { host: '[::1]:3288' }), true);
+    assert.equal(server.originAllowed('http://[::1]:4000', { host: '[::1]:3288' }), false);
+    assert.equal(server.originAllowed('http://[::1]', { host: '[::1]' }), true);
+  } finally {
+    console.warn = originalWarn;
+    if (previous === undefined) delete process.env.RESERVATION_ALLOWED_ORIGINS;
+    else process.env.RESERVATION_ALLOWED_ORIGINS = previous;
+  }
+});
+
+test('C6 extra 原型键/超长键被拒 400、亚毫秒时间戳截断整毫秒对齐', () => {
+  const db = createDb();
+  const admin = loginAdmin(db);
+  const base = sampleWorkspace();
+  const keyGen = {
+    gen(rng) {
+      const pick = Math.floor(rng() * 3);
+      if (pick === 0) return ['__proto__', 'constructor', 'prototype'][Math.floor(rng() * 3)];
+      if (pick === 1) return '';
+      const length = 201 + Math.floor(rng() * 200);
+      let out = 'k';
+      const alphabet = 'abcdefghij';
+      for (let i = 1; i < length; i += 1) out += alphabet[Math.floor(rng() * alphabet.length)];
+      return out;
+    },
+    boundaries: () => ['__proto__', 'constructor', 'prototype', '', 'k'.repeat(201), 'x'.repeat(400)],
+    shrink: () => [],
+  };
+  P.forall('C6 非法自定义字段键', [keyGen], (key) => {
+    const data = structuredClone(base);
+    data.rooms[0].extra = JSON.parse(`{${JSON.stringify(key)}:"v"}`);
+    const res = request(db.dbPath, 'PUT', '/api/workspace', {
+      token: admin.token,
+      body: { data, revision: 1 },
+    });
+    assert.equal(res.status, 400, `key=${JSON.stringify(key)} 返回 ${res.status}`);
+  });
+
+  const stamp = (second, frac) => `2026-03-04T05:06:${String(second).padStart(2, '0')}.${frac}Z`;
+  const digits = (rng, min, max) => {
+    const length = min + Math.floor(rng() * (max - min + 1));
+    let out = '';
+    for (let i = 0; i < length; i += 1) out += String(Math.floor(rng() * 10));
+    return out;
+  };
+  const tsGen = {
+    gen(rng) {
+      const startSecond = 2 + Math.floor(rng() * 20);
+      const endSecond = Math.max(0, startSecond + Math.floor(rng() * 5) - 2);
+      return { start: stamp(startSecond, digits(rng, 1, 9)), end: stamp(endSecond, digits(rng, 1, 9)) };
+    },
+    boundaries: () => [
+      { start: stamp(2, '1238'), end: stamp(2, '1239') },
+      { start: stamp(2, '1239'), end: stamp(2, '1240') },
+      { start: stamp(2, '1239'), end: stamp(2, '1234') },
+      { start: stamp(2, '123'), end: stamp(2, '123') },
+      { start: stamp(2, '0009'), end: stamp(2, '0001') },
+      { start: stamp(2, '9999'), end: stamp(3, '000') },
+    ],
+    shrink: () => [],
+  };
+  P.forall('C6 亚毫秒截断对齐', [tsGen], ({ start, end }) => {
+    const data = {
+      ...emptyWorkspace(),
+      rooms: [makeRoom('r1')],
+      people: [makePerson('p1')],
+      bookings: [makeBooking('b1', 'r1', 'p1', 0, 1, { start, end })],
+    };
+    const expectedRejected = Date.parse(end) <= Date.parse(start);
+    let rejected = false;
+    try {
+      validation.validate(data, data);
+    } catch (error) {
+      rejected = true;
+      assert.ok(error instanceof validation.Invalid);
+      assert.match(error.message, /结束日期不能早于开始日期/);
+    }
+    assert.equal(rejected, expectedRejected, `${start} -> ${end}`);
+  });
+});
+
+test('B6 备份：保留最近10份、无写入签名不变、备份库独立可读且一致', () => {
+  const countGen = {
+    gen(rng) {
+      return 1 + Math.floor(rng() * 16);
+    },
+    boundaries: () => [1, 10, 11, 12, 25],
+    shrink: () => [],
+  };
+  P.forall(
+    'B6 备份轮转',
+    [countGen],
+    (count) => {
+      const db = createDb();
+      const targets = [];
+      const RealDate = Date;
+      let tick = 0;
+      const start = RealDate.UTC(2026, 0, 1, 0, 0, 0);
+      class FakeDate extends RealDate {
+        constructor(...args) {
+          if (args.length) super(...args);
+          else super(start + tick * 1000);
+        }
+        static now() {
+          return start + tick * 1000;
+        }
+      }
+      global.Date = FakeDate;
+      try {
+        for (let i = 0; i < count; i += 1) {
+          const target = server.backupDatabase(db.dbPath, i % 2 === 0 ? 'startup' : 'auto');
+          assert.ok(target, '备份应生成文件');
+          targets.push(target);
+          tick += 1;
+        }
+      } finally {
+        global.Date = RealDate;
+      }
+      const dir = path.join(path.dirname(db.dbPath), 'backups');
+      const files = fs.readdirSync(dir).filter((name) => name.endsWith('.db'));
+      assert.ok(files.length <= 10, `备份数 ${files.length} 超过 10`);
+      assert.equal(files.length, Math.min(count, 10));
+      const expected = targets.slice(-10).map((target) => path.basename(target)).sort();
+      assert.deepEqual(files.slice().sort(), expected);
+      for (const target of targets.slice(0, Math.max(0, count - 10))) {
+        assert.equal(fs.existsSync(target), false, `旧备份仍存在：${path.basename(target)}`);
+      }
+
+      const signatureA = server.databaseSignature(db.dbPath);
+      const signatureB = server.databaseSignature(db.dbPath);
+      assert.equal(signatureA, signatureB);
+
+      const latest = targets[targets.length - 1];
+      const backupDb = new DatabaseSync(latest);
+      let backupRow;
+      try {
+        backupRow = backupDb.prepare("SELECT revision,payload FROM workspace WHERE id='studio'").get();
+      } finally {
+        backupDb.close();
+      }
+      const main = storage.connect(db.dbPath);
+      let mainRow;
+      try {
+        mainRow = main.prepare("SELECT revision,payload FROM workspace WHERE id='studio'").get();
+      } finally {
+        main.close();
+      }
+      assert.ok(backupRow);
+      assert.equal(backupRow.revision, mainRow.revision);
+      assert.equal(backupRow.payload, mainRow.payload);
+      assert.deepEqual(JSON.parse(backupRow.payload), JSON.parse(mainRow.payload));
+    },
+    { runs: 8 },
+  );
 });

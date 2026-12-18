@@ -32,19 +32,30 @@ export const avatarSrc=(p,v)=>'/api/avatars?personId='+encodeURIComponent(p)+(v?
 export function mergeRecord(base,draft,latest){
     if(!latest)throw Error('这条记录已被删除，无法保存。请关闭窗口并查看最新记录。');
     const merged={...latest,extra:{...latest.extra}},conflicts=[];
+    const old=base||{},mine=draft||{};
     const equal=(key,a,b)=>(key==='blocked'||key==='disabled')?!!a===!!b:a===b;
-    for(const key of Object.keys(draft)){
+    for(const key of new Set([...Object.keys(old),...Object.keys(mine)])){
         if(key==='id'||key==='extra')continue;
-        if(equal(key,draft[key],base[key]))continue;
-        if(!equal(key,latest[key],base[key])&&!equal(key,latest[key],draft[key]))conflicts.push(key);
-        else if(draft[key]===undefined)delete merged[key];
-        else merged[key]=draft[key];
+        if(equal(key,mine[key],old[key]))continue;
+        if(!equal(key,latest[key],old[key])&&!equal(key,latest[key],mine[key]))conflicts.push(key);
+        else if(mine[key]===undefined)delete merged[key];
+        else merged[key]=mine[key];
     }
-    for(const key of new Set([...Object.keys(base.extra||{}),...Object.keys(draft.extra||{})])){
-        const old=base.extra?.[key]||'',mine=draft.extra?.[key]||'',theirs=latest.extra?.[key]||'';
-        if(mine===old)continue;
-        if(theirs!==old&&theirs!==mine)conflicts.push(key);
-        else merged.extra[key]=mine;
+    const startMs=Date.parse(merged.start),endMs=Date.parse(merged.end);
+    if(merged.start!==undefined&&merged.end!==undefined&&Number.isFinite(startMs)&&Number.isFinite(endMs)){
+        const changed=(record,key)=>!equal(key,record[key],old[key]);
+        const draftStart=changed(mine,'start'),draftEnd=changed(mine,'end');
+        const latestStart=changed(latest,'start'),latestEnd=changed(latest,'end');
+        const splitEdit=(draftStart&&!draftEnd&&latestEnd&&!latestStart)||(draftEnd&&!draftStart&&latestStart&&!latestEnd);
+        if(splitEdit||startMs>=endMs){
+            for(const key of ['start','end'])if(!conflicts.includes(key))conflicts.push(key);
+        }
+    }
+    for(const key of new Set([...Object.keys(old.extra||{}),...Object.keys(mine.extra||{})])){
+        const before=old.extra?.[key]||'',value=mine.extra?.[key]||'',theirs=latest.extra?.[key]||'';
+        if(value===before)continue;
+        if(theirs!==before&&theirs!==value)conflicts.push(key);
+        else merged.extra[key]=value;
     }
     if(conflicts.length){
         const labels={name:'名称',roomId:'摄影间',personId:'预约人',start:'开始日期',end:'结束日期',blocked:'屏蔽状态',disabled:'停用状态',note:'备注',avatar:'头像',...Object.fromEntries(Object.values(columns).flat())};
