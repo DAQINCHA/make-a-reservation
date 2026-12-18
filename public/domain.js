@@ -19,11 +19,94 @@ export const addDays=(iso,n)=>dayKey(Date.parse(iso+'T00:00+08:00')+n*86400000);
 export const diffDays=(a,b)=>Math.round((Date.parse(b+'T00:00+08:00')-Date.parse(a+'T00:00+08:00'))/86400000);
 export const weekdayOf=iso=>new Date(Date.parse(iso+'T00:00+08:00')+8*3600000).getUTCDay();
 export const shortDay=iso=>{const[,m,d]=String(iso).slice(0,10).split('-');return `${Number(m)}月${Number(d)}日`;};
-export function bookingOnDay(bookings,roomId,iso,excludeId=''){return bookings.find(b=>b.roomId===roomId&&b.id!==excludeId&&dayKey(b.start)<=iso&&endDay(b)>=iso)||null;}
-export function rangeConflicts(bookings,roomId,start,end,excludeId=''){const out=[];if(!roomId||!start||!end||start>end)return out;const total=diffDays(start,end);for(let i=0;i<=total;i++){const day=addDays(start,i),booking=bookingOnDay(bookings,roomId,day,excludeId);if(booking)out.push({day,booking});}return out;}
+const dayIndexCache=new WeakMap();
+function bookingDayIndex(bookings){
+    const length=bookings.length,first=bookings[0],last=bookings[length-1];
+    let cached=dayIndexCache.get(bookings);
+    if(cached&&cached.length===length&&cached.first===first&&cached.last===last)return cached;
+    const byRoom=new Map();
+    for(const b of bookings){
+        let list=byRoom.get(b.roomId);
+        if(!list){list=[];byRoom.set(b.roomId,list);}
+        list.push({b,sDay:dayKey(b.start),eDay:endDay(b)});
+    }
+    cached={length,first,last,byRoom};
+    dayIndexCache.set(bookings,cached);
+    return cached;
+}
+export function bookingOnDay(bookings,roomId,iso,excludeId=''){
+    const list=bookingDayIndex(bookings).byRoom.get(roomId);
+    if(!list)return null;
+    for(const item of list){
+        if(item.b.id!==excludeId&&item.sDay<=iso&&item.eDay>=iso)return item.b;
+    }
+    return null;
+}
+export function rangeConflicts(bookings,roomId,start,end,excludeId=''){
+    const out=[];
+    if(!roomId||!start||!end||start>end)return out;
+    const list=bookingDayIndex(bookings).byRoom.get(roomId);
+    if(!list)return out;
+    const total=diffDays(start,end);
+    if(!(total>=0))return out;
+    const picked=new Array(total+1);
+    let any=false;
+    for(const item of list){
+        if(item.b.id===excludeId)continue;
+        if(item.sDay>end||item.eDay<start)continue;
+        const from=item.sDay>start?item.sDay:start;
+        const to=item.eDay<end?item.eDay:end;
+        const lo=Math.max(0,diffDays(start,from));
+        const hi=Math.min(total,diffDays(start,to));
+        if(!(lo<=hi))continue;
+        for(let i=lo;i<=hi;i+=1){
+            if(picked[i]===undefined){picked[i]=item.b;any=true;}
+        }
+    }
+    if(!any)return out;
+    for(let i=0;i<=total;i+=1){
+        if(picked[i]!==undefined)out.push({day:addDays(start,i),booking:picked[i]});
+    }
+    return out;
+}
 export const range=(start,end,previous)=>({start:previous&&start===dayKey(previous.start)?previous.start:new Date(start+'T00:00+08:00').toISOString(),end:previous&&end===endDay(previous)?previous.end:new Date(Date.parse(end+'T00:00+08:00')+86400000).toISOString()});
 export const bookingStatus=(b,now=Date.now())=>Date.parse(b.start)>now?'待开始':Date.parse(b.end)>now?'使用中':'已结束';
-export function roomInfo(room,data,now=Date.now()){const list=data.bookings.filter(b=>b.roomId===room.id);return {active:list.find(b=>Date.parse(b.start)<=now&&now<Date.parse(b.end)),recent:list.filter(b=>Date.parse(b.start)<=now).sort((a,b)=>Date.parse(b.start)-Date.parse(a.start))[0],next:list.filter(b=>Date.parse(b.start)>now).sort((a,b)=>Date.parse(a.start)-Date.parse(b.start))[0]};}
+const roomIndexCache=new WeakMap();
+function roomBookingIndex(bookings){
+    const length=bookings.length,first=bookings[0],last=bookings[length-1];
+    let cached=roomIndexCache.get(bookings);
+    if(cached&&cached.length===length&&cached.first===first&&cached.last===last)return cached;
+    const byRoom=new Map();
+    for(let order=0;order<length;order+=1){
+        const b=bookings[order];
+        let list=byRoom.get(b.roomId);
+        if(!list){list=[];byRoom.set(b.roomId,list);}
+        list.push({b,startMs:Date.parse(b.start),endMs:Date.parse(b.end),order});
+    }
+    for(const list of byRoom.values()){
+        list.sort((a,b)=>{const diff=a.startMs-b.startMs;return diff>0?1:diff<0?-1:0;});
+    }
+    cached={length,first,last,byRoom};
+    roomIndexCache.set(bookings,cached);
+    return cached;
+}
+export function roomInfo(room,data,now=Date.now()){
+    const list=roomBookingIndex(data.bookings).byRoom.get(room.id);
+    if(!list)return {active:undefined,recent:undefined,next:undefined};
+    let active,activeOrder=Infinity;
+    let recent,recentStart=-Infinity,recentOrder=Infinity;
+    let next,nextStart=Infinity,nextOrder=Infinity;
+    for(const item of list){
+        const startMs=item.startMs;
+        if(startMs<=now){
+            if(now<item.endMs&&item.order<activeOrder){active=item.b;activeOrder=item.order;}
+            if(startMs>recentStart||(startMs===recentStart&&item.order<recentOrder)){recent=item.b;recentStart=startMs;recentOrder=item.order;}
+        }else if(startMs>now&&(startMs<nextStart||(startMs===nextStart&&item.order<nextOrder))){
+            next=item.b;nextStart=startMs;nextOrder=item.order;
+        }
+    }
+    return {active,recent,next};
+}
 export const roomStatus=(r,d,now)=>r.blocked?'不可预约':roomInfo(r,d,now).active?'使用中':'可预约';
 export const compareEnd=(a,b)=>Date.parse(b.end)-Date.parse(a.end);
 export function reorder(rows,source,target){const a=rows.findIndex(r=>r.id===source),b=rows.findIndex(r=>r.id===target);if(a<0||b<0||a===b)return rows;const next=rows.slice();next.splice(b,0,next.splice(a,1)[0]);return next;}

@@ -999,3 +999,115 @@ test('B6 备份：保留最近10份、无写入签名不变、备份库独立可
     { runs: 8 },
   );
 });
+
+test('缓存一致性：写后立即读、换头像立即生效、停用立即踢下线', () => {
+  const pngBytes = (salt) => {
+    const tail = Buffer.from(String(salt), 'utf8');
+    const buf = Buffer.alloc(33 + tail.length);
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]).copy(buf, 0);
+    buf.write('IHDR', 12, 'latin1');
+    buf.writeUInt32BE(1, 16);
+    buf.writeUInt32BE(1, 20);
+    buf[24] = 8;
+    buf[25] = 6;
+    tail.copy(buf, 33);
+    return buf;
+  };
+
+  P.forall(
+    '缓存一致性属性',
+    [P.str(1, 12, 'abcdefghijklmnopqrstuvwxyz'), P.int(1, 1000000)],
+    (label, salt) => {
+      const db = createDb();
+      const admin = loginAdmin(db);
+      const p1 = loginPerson(db, 'p1');
+
+      // 预热工作区、身份、bootstrap 与会话缓存。
+      const before = request(db.dbPath, 'GET', '/api/workspace', { token: admin.token });
+      assert.equal(before.status, 200);
+      assert.equal(request(db.dbPath, 'GET', '/api/identities').status, 200);
+      const bootBefore = request(db.dbPath, 'GET', '/api/session?bootstrap=1', { token: admin.token });
+      assert.equal(bootBefore.status, 200);
+      assert.equal(bootBefore.body.workspace.revision, before.body.revision);
+      assert.equal(request(db.dbPath, 'GET', '/api/workspace', { token: p1.token }).status, 200);
+      assert.equal(request(db.dbPath, 'GET', '/api/session?bootstrap=1', { token: p1.token }).status, 200);
+
+      // 写工作区后立即读，不能命中旧的 revision / payload 缓存。
+      const next = structuredClone(before.body.data);
+      next.people.find((person) => person.id === 'p1').note = label;
+      const put = request(db.dbPath, 'PUT', '/api/workspace', {
+        token: admin.token,
+        body: { data: next, revision: before.body.revision },
+      });
+      assert.equal(put.status, 200, JSON.stringify(put.body));
+      const after = request(db.dbPath, 'GET', '/api/workspace', { token: admin.token });
+      assert.equal(after.body.revision, before.body.revision + 1);
+      assert.equal(after.body.data.people.find((person) => person.id === 'p1').note, label);
+      const bootAfter = request(db.dbPath, 'GET', '/api/session?bootstrap=1', { token: admin.token });
+      assert.equal(bootAfter.body.workspace.revision, after.body.revision);
+      assert.equal(bootAfter.body.workspace.data.people.find((person) => person.id === 'p1').note, label);
+      const identities = request(db.dbPath, 'GET', '/api/identities');
+      assert.ok(identities.body.identities.some((item) => item.kind === 'person' && item.id === 'p1'));
+
+      // 换头像后立即读，内容与 ETag 都必须刷新。
+      const firstAvatar = pngBytes(`one-${salt}`);
+      const uploadFirst = request(db.dbPath, 'PUT', '/api/workspace', {
+        token: admin.token,
+        body: {
+          data: structuredClone(after.body.data),
+          revision: after.body.revision,
+          avatarChange: { personId: 'p1', base64: firstAvatar.toString('base64'), mime: 'image/png' },
+        },
+      });
+      assert.equal(uploadFirst.status, 200, JSON.stringify(uploadFirst.body));
+      const avatarOne = request(db.dbPath, 'GET', '/api/avatars?personId=p1', { token: admin.token });
+      assert.equal(avatarOne.status, 200);
+      assert.ok(Buffer.isBuffer(avatarOne.body) && avatarOne.body.equals(firstAvatar));
+      const etagOne = avatarOne.headers.ETag;
+      assert.ok(etagOne);
+      const avatarOneAgain = request(db.dbPath, 'GET', '/api/avatars?personId=p1', { token: p1.token });
+      assert.equal(avatarOneAgain.status, 200);
+      assert.ok(avatarOneAgain.body.equals(firstAvatar));
+
+      const secondAvatar = pngBytes(`two-${label}-${salt}`);
+      const uploadSecond = request(db.dbPath, 'PUT', '/api/workspace', {
+        token: admin.token,
+        body: {
+          data: structuredClone(uploadFirst.body.data),
+          revision: uploadFirst.body.revision,
+          avatarChange: { personId: 'p1', base64: secondAvatar.toString('base64'), mime: 'image/png' },
+        },
+      });
+      assert.equal(uploadSecond.status, 200, JSON.stringify(uploadSecond.body));
+      const avatarTwo = request(db.dbPath, 'GET', '/api/avatars?personId=p1', { token: p1.token });
+      assert.equal(avatarTwo.status, 200);
+      assert.ok(avatarTwo.body.equals(secondAvatar));
+      assert.notEqual(avatarTwo.headers.ETag, etagOne);
+
+      // 停用人员后立即踢下线，不能继续读取缓存的会话、工作区、身份或头像。
+      const workspacesBeforeDisable = request(db.dbPath, 'GET', '/api/workspace', { token: p1.token });
+      assert.equal(workspacesBeforeDisable.status, 200);
+      const disableData = structuredClone(uploadSecond.body.data);
+      disableData.people.find((person) => person.id === 'p1').disabled = true;
+      const disabled = request(db.dbPath, 'PUT', '/api/workspace', {
+        token: admin.token,
+        body: { data: disableData, revision: uploadSecond.body.revision },
+      });
+      assert.equal(disabled.status, 200, JSON.stringify(disabled.body));
+
+      assert.equal(request(db.dbPath, 'GET', '/api/workspace', { token: p1.token }).status, 401);
+      assert.equal(request(db.dbPath, 'GET', '/api/session', { token: p1.token }).body.user, null);
+      assert.equal(request(db.dbPath, 'GET', '/api/session?bootstrap=1', { token: p1.token }).body.user, null);
+      assert.equal(
+        request(db.dbPath, 'GET', '/api/identities').body.identities.some((item) => item.id === 'p1'),
+        false,
+      );
+      assert.equal(request(db.dbPath, 'GET', '/api/avatars?personId=p1', { token: p1.token }).status, 404);
+      assert.equal(request(db.dbPath, 'GET', '/api/avatars?personId=p1').status, 404);
+      const adminAvatar = request(db.dbPath, 'GET', '/api/avatars?personId=p1', { token: admin.token });
+      assert.equal(adminAvatar.status, 200);
+      assert.ok(adminAvatar.body.equals(secondAvatar));
+    },
+    { runs: 6 },
+  );
+});

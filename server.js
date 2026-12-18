@@ -41,6 +41,10 @@ const MIME = {
   '.woff2': 'font/woff2',
 };
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
+const EMPTY_BUFFER = Buffer.alloc(0);
+const AVATAR_CACHE_LIMIT = 32 * 1024 * 1024;
+const staticCache = new Map();
+const runtimes = new Map();
 
 class HTTPError extends Error {
   constructor(status, message) {
@@ -65,8 +69,10 @@ function codePoints(value) {
 
 class Db {
   constructor(file) {
-    this.raw = storage.connect(file);
+    this.shared = storage.openShared(file);
+    this.raw = this.shared.db;
     this.tx = false;
+    this.after = [];
   }
   begin() {
     if (!this.tx) {
@@ -79,6 +85,11 @@ class Db {
       this.raw.exec('COMMIT');
       this.tx = false;
     }
+    if (this.after.length) {
+      const callbacks = this.after;
+      this.after = [];
+      for (const callback of callbacks) callback();
+    }
   }
   rollback() {
     if (this.tx) {
@@ -87,21 +98,21 @@ class Db {
       } catch (ignored) {}
       this.tx = false;
     }
+    this.after = [];
+  }
+  afterCommit(callback) {
+    this.after.push(callback);
   }
   get(sql, ...args) {
-    return this.raw.prepare(sql).get(...args);
+    return this.shared.stmt(sql).get(...args);
   }
   all(sql, ...args) {
-    return this.raw.prepare(sql).all(...args);
+    return this.shared.stmt(sql).all(...args);
   }
   run(sql, ...args) {
-    return this.raw.prepare(sql).run(...args);
+    return this.shared.stmt(sql).run(...args);
   }
-  close() {
-    try {
-      this.raw.close();
-    } catch (ignored) {}
-  }
+  close() {}
 }
 
 function cookieHeader(token = '') {
@@ -127,9 +138,11 @@ function send(res, out, method, reqHeaders = {}) {
     return;
   }
   const status = out.status || 200;
-  const payload = Buffer.isBuffer(out.body)
-    ? out.body
-    : Buffer.from(typeof out.body === 'string' ? out.body : JSON.stringify(out.body), 'utf8');
+  const payload = Buffer.isBuffer(out.raw)
+    ? out.raw
+    : Buffer.isBuffer(out.body)
+      ? out.body
+      : Buffer.from(typeof out.body === 'string' ? out.body : JSON.stringify(out.body), 'utf8');
   const mime = out.mime || 'application/json; charset=utf-8';
   const compressible = /^text\/|application\/json|image\/svg\+xml|application\/manifest\+json/i.test(mime);
   const headers = {
@@ -141,14 +154,15 @@ function send(res, out, method, reqHeaders = {}) {
     ...(out.headers || {}),
   };
   if (compressible) headers.Vary = 'Accept-Encoding';
-  const gzip =
+  const useGzip =
     compressible &&
     method !== 'HEAD' &&
     status !== 304 &&
     payload.length >= 1024 &&
     /\bgzip\b/i.test(String(reqHeaders['accept-encoding'] || ''));
-  const body = gzip ? zlib.gzipSync(payload, { level: 6 }) : payload;
-  if (gzip) {
+  let body = payload;
+  if (useGzip) {
+    body = Buffer.isBuffer(out.gzip) ? out.gzip : zlib.gzipSync(payload, { level: 6 });
     headers['Content-Encoding'] = 'gzip';
     headers['Content-Length'] = String(body.length);
   }
@@ -233,17 +247,161 @@ function jsonBody(ctx, limit = 4096) {
   return body;
 }
 
-function workspaceOf(db) {
-  const row = db.get("SELECT revision,payload FROM workspace WHERE id='studio'");
-  return { revision: row.revision, data: JSON.parse(row.payload) };
+function clearAvatar(rt, pid) {
+  const old = rt.avatars.get(pid);
+  if (old) {
+    rt.avatarBytes -= old.buffer.length;
+    rt.avatars.delete(pid);
+  }
 }
 
-function publicUser(db, account) {
+function avatarGet(rt, pid) {
+  const entry = rt.avatars.get(pid);
+  if (!entry) return null;
+  rt.avatars.delete(pid);
+  rt.avatars.set(pid, entry);
+  return entry;
+}
+
+function avatarSet(rt, pid, entry) {
+  const old = rt.avatars.get(pid);
+  if (old) {
+    rt.avatarBytes -= old.buffer.length;
+    rt.avatars.delete(pid);
+  }
+  rt.avatars.set(pid, entry);
+  rt.avatarBytes += entry.buffer.length;
+  while (rt.avatarBytes > AVATAR_CACHE_LIMIT && rt.avatars.size > 0) {
+    const oldest = rt.avatars.entries().next().value;
+    if (!oldest) break;
+    const [key, value] = oldest;
+    rt.avatars.delete(key);
+    rt.avatarBytes -= value.buffer.length;
+  }
+}
+
+function buildIdentities(data) {
+  const identities = [];
+  for (const person of data.people) {
+    if (person.disabled) continue;
+    identities.push({
+      kind: 'person',
+      id: person.id,
+      name: person.name,
+      role: person.role || '',
+      team: person.team || '',
+      color: person.color || 'slate',
+      avatar: person.avatar || 0,
+    });
+  }
+  identities.push({
+    kind: 'admin',
+    id: 'admin',
+    name: '管理员',
+    role: '影棚管理',
+    team: '',
+    color: 'violet',
+    avatar: 0,
+    requiresPassword: true,
+  });
+  return identities;
+}
+
+function updateWs(rt, revision, data) {
+  const existing = rt.ws || {};
+  existing.revision = revision;
+  existing.data = data;
+  const peopleById = new Map();
+  for (const person of data.people) peopleById.set(person.id, person);
+  existing.peopleById = peopleById;
+  const wsBody = { revision, data };
+  existing.wsBody = wsBody;
+  const wsRaw = Buffer.from(JSON.stringify(wsBody), 'utf8');
+  existing.wsRaw = wsRaw;
+  existing.wsGzip = wsRaw.length >= 1024 ? zlib.gzipSync(wsRaw, { level: 6 }) : null;
+  const identities = buildIdentities(data);
+  existing.identities = identities;
+  const idBody = { identities };
+  existing.idBody = idBody;
+  const idRaw = Buffer.from(JSON.stringify(idBody), 'utf8');
+  existing.idRaw = idRaw;
+  existing.idGzip = idRaw.length >= 1024 ? zlib.gzipSync(idRaw, { level: 6 }) : null;
+  rt.ws = existing;
+  rt.bootstrap.clear();
+  if (rt.avatars.size) {
+    for (const pid of Array.from(rt.avatars.keys())) if (!peopleById.has(pid)) clearAvatar(rt, pid);
+  }
+  return existing;
+}
+
+function ensureWs(rt) {
+  if (rt.ws) return rt.ws;
+  const row = rt.shared.stmt("SELECT revision,payload FROM workspace WHERE id='studio'").get();
+  return updateWs(rt, row.revision, JSON.parse(row.payload));
+}
+
+function bootstrapCached(rt, key, build) {
+  let entry = rt.bootstrap.get(key);
+  if (!entry) {
+    const body = build();
+    const raw = Buffer.from(JSON.stringify(body), 'utf8');
+    entry = { body, raw, gzip: raw.length >= 1024 ? zlib.gzipSync(raw, { level: 6 }) : null };
+    rt.bootstrap.set(key, entry);
+  }
+  return { body: entry.body, raw: entry.raw, gzip: entry.gzip };
+}
+
+function clearBootstrapUser(rt, userId) {
+  if (!rt.bootstrap.size) return;
+  const prefix = `u:${userId}:`;
+  for (const key of Array.from(rt.bootstrap.keys())) {
+    if (key.startsWith(prefix)) rt.bootstrap.delete(key);
+  }
+}
+
+function invalidateUserSessions(rt, userId) {
+  for (const [hash, entry] of Array.from(rt.sessions.entries())) {
+    if (entry.account && entry.account.id === userId) rt.sessions.delete(hash);
+  }
+  clearBootstrapUser(rt, userId);
+}
+
+function dropSession(rt, hash) {
+  const entry = rt.sessions.get(hash);
+  rt.sessions.delete(hash);
+  if (entry && entry.account) clearBootstrapUser(rt, entry.account.id);
+}
+
+function runtimeOf(dbPath) {
+  const key = path.resolve(dbPath);
+  let rt = runtimes.get(key);
+  if (!rt) {
+    rt = {
+      dbPath: key,
+      shared: storage.openShared(key),
+      ws: null,
+      sessions: new Map(),
+      bootstrap: new Map(),
+      avatars: new Map(),
+      avatarBytes: 0,
+    };
+    runtimes.set(key, rt);
+  }
+  return rt;
+}
+
+function clearRuntimeCache(dbPath) {
+  runtimes.delete(path.resolve(dbPath));
+}
+storage.onInvalidate(clearRuntimeCache);
+
+function publicUser(rt, account) {
   let name = '管理员';
   let title = '影棚管理';
   let team = '';
   if (account.role !== 'admin') {
-    const person = workspaceOf(db).data.people.find((one) => one.id === account.person_id);
+    const ws = ensureWs(rt);
+    const person = ws.peopleById.get(account.person_id);
     if (!person || person.disabled) return null;
     name = person.name;
     title = person.role || '';
@@ -261,18 +419,29 @@ function publicUser(db, account) {
   };
 }
 
-function currentUser(ctx, db) {
+function currentUser(ctx, db, rt) {
   if (!ctx.token) return null;
-  const account = db.get(
-    'SELECT u.* FROM sessions s JOIN users u ON u.id=s.user_id WHERE token_hash=? AND expires_at>?',
-    tokenHash(ctx.token),
-    now(),
+  const hash = tokenHash(ctx.token);
+  const time = now();
+  let entry = rt.sessions.get(hash);
+  if (entry) {
+    if (entry.expiresAt > time) return publicUser(rt, entry.account);
+    rt.sessions.delete(hash);
+  }
+  const row = db.get(
+    'SELECT u.*, s.expires_at AS __expires_at FROM sessions s JOIN users u ON u.id=s.user_id WHERE token_hash=? AND s.expires_at>?',
+    hash,
+    time,
   );
-  return account ? publicUser(db, account) : null;
+  if (!row) return null;
+  const expiresAt = row.__expires_at;
+  delete row.__expires_at;
+  rt.sessions.set(hash, { account: row, expiresAt });
+  return publicUser(rt, row);
 }
 
-function requireUser(ctx, db, options = {}) {
-  const user = currentUser(ctx, db);
+function requireUser(ctx, db, rt, options = {}) {
+  const user = currentUser(ctx, db, rt);
   if (!user) fail(401, '请先登录');
   if (user.mustChangePassword && !options.allowPasswordChange) fail(403, '请先修改初始密码，再使用工作区');
   if (options.admin && user.role !== 'admin') fail(403, '只有管理员可以管理账号');
@@ -320,16 +489,36 @@ function saveAvatar(db, pid, payload, contentType) {
   return { version, mime: info.mime, width: info.width, height: info.height };
 }
 
-function avatarPerson(db, pid) {
-  const workspace = workspaceOf(db);
-  const person = workspace.data.people.find((one) => one.id === pid);
+function avatarPerson(rt, pid) {
+  const ws = ensureWs(rt);
+  const person = ws.peopleById.get(pid);
   if (!person) fail(404, '人员不存在，请刷新后重试');
-  return { workspace, person };
+  return { ws, person };
 }
 
-function commitAvatarWorkspace(db, workspace) {
+function workspaceWithAvatar(ws, pid, version) {
+  let changed = false;
+  const people = ws.data.people.map((person) => {
+    if (!changed && person.id === pid) {
+      changed = true;
+      const next = { ...person };
+      if (version === undefined) delete next.avatar;
+      else next.avatar = version;
+      return next;
+    }
+    return person;
+  });
+  return { ...ws.data, people };
+}
+
+function commitAvatarWorkspace(rt, db, ws, data, pid) {
   // 独立头像客户端的写入同样要让旧的工作区版本失效。
-  db.run("UPDATE workspace SET revision=revision+1,payload=? WHERE id='studio'", JSON.stringify(workspace.data));
+  db.run("UPDATE workspace SET revision=revision+1,payload=? WHERE id='studio'", JSON.stringify(data));
+  const nextRevision = ws.revision + 1;
+  db.afterCommit(() => {
+    updateWs(rt, nextRevision, data);
+    clearAvatar(rt, pid);
+  });
   db.commit();
 }
 
@@ -396,77 +585,94 @@ function serveStatic(pathname, ctx) {
     fail(404, '文件不存在');
   }
   if (!stat.isFile()) fail(404, '文件不存在');
-  const mime = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
-  const etag = '"' + stat.size + '-' + Math.trunc(stat.mtimeMs) + '"';
-  let cache;
-  if (pathname === '/' || pathname.endsWith('.html')) cache = 'no-cache';
-  else if (ctx && ctx.query.get('v')) cache = 'public, max-age=31536000, immutable';
-  else cache = 'public, max-age=3600';
-  const headers = { 'Content-Security-Policy': CSP, ETag: etag, 'Cache-Control': cache };
-  const servedMime = mime.startsWith('text/') ? mime + '; charset=utf-8' : mime;
-  if (ctx && ctx.headers['if-none-match'] === etag) {
-    return { body: Buffer.alloc(0), status: 304, headers, mime: servedMime };
+  let entry = staticCache.get(file);
+  if (!entry || entry.mtimeMs !== stat.mtimeMs || entry.size !== stat.size) {
+    const baseMime = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+    const mime = baseMime.startsWith('text/') ? baseMime + '; charset=utf-8' : baseMime;
+    const etag = '"' + stat.size + '-' + Math.trunc(stat.mtimeMs) + '"';
+    const raw = fs.readFileSync(file);
+    const compressible = /^text\/|application\/json|image\/svg\+xml|application\/manifest\+json/i.test(mime);
+    const gzip = compressible && raw.length >= 1024 ? zlib.gzipSync(raw, { level: 6 }) : null;
+    const base = { 'Content-Security-Policy': CSP, ETag: etag };
+    entry = {
+      mtimeMs: stat.mtimeMs,
+      size: stat.size,
+      etag,
+      mime,
+      raw,
+      gzip,
+      headers: {
+        noCache: { ...base, 'Cache-Control': 'no-cache' },
+        immutable: { ...base, 'Cache-Control': 'public, max-age=31536000, immutable' },
+        default: { ...base, 'Cache-Control': 'public, max-age=3600' },
+      },
+    };
+    staticCache.set(file, entry);
+  }
+  const headers =
+    pathname === '/' || pathname.endsWith('.html')
+      ? entry.headers.noCache
+      : ctx && ctx.query.get('v')
+        ? entry.headers.immutable
+        : entry.headers.default;
+  if (ctx && ctx.headers['if-none-match'] === entry.etag) {
+    return { body: EMPTY_BUFFER, status: 304, headers, mime: entry.mime };
   }
   return {
-    body: fs.readFileSync(file),
+    body: entry.raw,
+    raw: entry.raw,
+    gzip: entry.gzip,
     headers,
-    mime: servedMime,
+    mime: entry.mime,
   };
 }
 
-function identitiesList(db) {
-  const identities = workspaceOf(db).data.people.filter((person) => !person.disabled).map((person) => ({
-    kind: 'person',
-    id: person.id,
-    name: person.name,
-    role: person.role || '',
-    team: person.team || '',
-    color: person.color || 'slate',
-    avatar: person.avatar || 0,
-  }));
-  identities.push({
-    kind: 'admin',
-    id: 'admin',
-    name: '管理员',
-    role: '影棚管理',
-    team: '',
-    color: 'violet',
-    avatar: 0,
-    requiresPassword: true,
-  });
-  return identities;
-}
-
-function identitiesRoute(ctx, db) {
+function identitiesRoute(ctx, db, rt) {
   if (ctx.method !== 'GET' && ctx.method !== 'HEAD') fail(405, '请求方法无效');
-  return { body: { identities: identitiesList(db) } };
+  const ws = ensureWs(rt);
+  return { body: ws.idBody, raw: ws.idRaw, gzip: ws.idGzip };
 }
 
-function sessionRoute(ctx, db) {
+function sessionRoute(ctx, db, rt) {
   if (ctx.method === 'GET') {
-    const user = currentUser(ctx, db);
+    const user = currentUser(ctx, db, rt);
     if (ctx.query.get('bootstrap') !== '1') return { body: { user } };
-    if (user) return { body: user.mustChangePassword ? { user } : { user, workspace: workspaceOf(db) } };
-    return { body: { user: null, identities: identitiesList(db) } };
+    if (user) {
+      if (user.mustChangePassword) return { body: { user } };
+      const ws = ensureWs(rt);
+      return bootstrapCached(rt, `u:${user.id}:${ws.revision}`, () => ({ user, workspace: ws.wsBody }));
+    }
+    const ws = ensureWs(rt);
+    return bootstrapCached(rt, `a:${ws.revision}`, () => ({ user: null, identities: ws.identities }));
   }
   if (ctx.method === 'DELETE') {
-    db.run('DELETE FROM sessions WHERE token_hash=?', tokenHash(ctx.token));
+    const hash = tokenHash(ctx.token);
+    db.run('DELETE FROM sessions WHERE token_hash=?', hash);
+    db.afterCommit(() => dropSession(rt, hash));
     db.commit();
     return { body: { ok: true }, headers: { 'Set-Cookie': cookieHeader() } };
   }
   if (ctx.method !== 'POST') fail(405, '请求方法无效');
   const body = jsonBody(ctx);
   const bootstrap = ctx.query.get('bootstrap') === '1';
-  const signedIn = (user, token) => ({
-    body: bootstrap && !user.mustChangePassword ? { user, workspace: workspaceOf(db) } : { user },
-    headers: { 'Set-Cookie': cookieHeader(token) },
-  });
+  const signedIn = (user, token, account, expiresAt) => {
+    const hash = tokenHash(token);
+    const oldHash = tokenHash(ctx.token);
+    db.afterCommit(() => {
+      dropSession(rt, oldHash);
+      rt.sessions.set(hash, { account, expiresAt });
+    });
+    const payload = bootstrap && !user.mustChangePassword ? { user, workspace: ensureWs(rt).wsBody } : { user };
+    return { body: payload, headers: { 'Set-Cookie': cookieHeader(token) } };
+  };
 
   // 普通成员：免密选择身份即可进入。
   if (typeof body.personId === 'string' && body.personId.length > 0) {
     const pid = body.personId;
     if (!/^[A-Za-z0-9_-]{1,100}$/.test(pid)) fail(400, '人员信息无效');
-    if (!workspaceOf(db).data.people.some((person) => person.id === pid && !person.disabled)) {
+    const ws = ensureWs(rt);
+    const personExists = ws.peopleById.has(pid) && !ws.peopleById.get(pid).disabled;
+    if (!personExists) {
       fail(404, '未找到该人员，请刷新页面重试');
     }
     let account = db.get('SELECT * FROM users WHERE person_id=?', pid);
@@ -482,13 +688,13 @@ function sessionRoute(ctx, db) {
       account = db.get('SELECT * FROM users WHERE id=?', uid);
     }
     if (!account) fail(404, '未找到该人员，请刷新页面重试');
-    const user = publicUser(db, account);
+    const user = publicUser(rt, account);
     if (!user) fail(404, '未找到该人员，请刷新页面重试');
     const token = crypto.randomBytes(32).toString('hex');
     db.run('DELETE FROM sessions WHERE expires_at<=? OR token_hash=?', now(), tokenHash(ctx.token));
-    db.run('INSERT INTO sessions VALUES (?,?,?)', tokenHash(token), account.id, now() + AGE * 1000);
-    db.commit();
-    return signedIn(user, token);
+    const expiresAt = now() + AGE * 1000;
+    db.run('INSERT INTO sessions VALUES (?,?,?)', tokenHash(token), account.id, expiresAt);
+    return signedIn(user, token, account, expiresAt);
   }
 
   // 管理员：密码登录。
@@ -513,23 +719,25 @@ function sessionRoute(ctx, db) {
       fail(401, wrongPassword);
     }
     if (account.role !== 'admin') fail(401, wrongPassword);
-    const user = publicUser(db, account);
+    const user = publicUser(rt, account);
     if (!user) fail(401, wrongPassword);
     const token = crypto.randomBytes(32).toString('hex');
     db.run('UPDATE users SET failed_attempts=0,locked_until=0 WHERE id=?', account.id);
     db.run('DELETE FROM sessions WHERE expires_at<=? OR token_hash=?', now(), tokenHash(ctx.token));
-    db.run('INSERT INTO sessions VALUES (?,?,?)', tokenHash(token), account.id, now() + AGE * 1000);
-    db.commit();
-    return signedIn(user, token);
+    const expiresAt = now() + AGE * 1000;
+    db.run('INSERT INTO sessions VALUES (?,?,?)', tokenHash(token), account.id, expiresAt);
+    return signedIn(user, token, account, expiresAt);
   }
 
   fail(400, '请选择一个身份进入');
 }
 
-function workspaceRoute(ctx, db) {
-  const user = requireUser(ctx, db);
-  const current = workspaceOf(db);
-  if (ctx.method === 'GET') return { body: current };
+function workspaceRoute(ctx, db, rt) {
+  const user = requireUser(ctx, db, rt);
+  const current = ensureWs(rt);
+  if (ctx.method === 'GET') {
+    return { body: current.wsBody, raw: current.wsRaw, gzip: current.wsGzip };
+  }
   if (ctx.method !== 'PUT') fail(405, '请求方法无效');
   const body = jsonBody(ctx, WORKSPACE_LIMIT);
   const raw = body.data === undefined ? 'null' : JSON.stringify(body.data);
@@ -541,6 +749,7 @@ function workspaceRoute(ctx, db) {
   const forbidden = authorize(data, current.data, user, { avatarChange: body.avatarChange });
   if (forbidden) fail(403, forbidden);
   validate(data, current.data);
+  let avatarPid = null;
   if ('avatarChange' in body) {
     const change = body.avatarChange;
     if (!change || typeof change !== 'object' || Array.isArray(change)) fail(400, '头像数据格式错误');
@@ -549,6 +758,7 @@ function workspaceRoute(ctx, db) {
     if (user.role !== 'admin' && user.personId !== pid) fail(403, '只能修改自己的头像');
     const person = data.people.find((one) => one.id === pid);
     if (!person) fail(400, '人员不存在，请刷新后重试');
+    avatarPid = pid;
     if (change.remove === true) {
       if ('base64' in change) fail(400, '头像数据格式错误');
       db.run('DELETE FROM avatars WHERE person_id=?', pid);
@@ -568,24 +778,31 @@ function workspaceRoute(ctx, db) {
     revision,
   );
   const people = new Map(data.people.map((person) => [person.id, person]));
+  const affectedUserIds = [];
   for (const row of db.all("SELECT id,person_id FROM users WHERE role='user'")) {
     const person = people.get(row.person_id);
     if (!person) {
       db.run('DELETE FROM sessions WHERE user_id=?', row.id);
       db.run('DELETE FROM users WHERE id=?', row.id);
+      affectedUserIds.push(row.id);
     } else if (person.disabled) {
       db.run('DELETE FROM sessions WHERE user_id=?', row.id);
+      affectedUserIds.push(row.id);
     }
   }
   for (const row of db.all('SELECT DISTINCT person_id FROM avatars')) {
     if (!people.has(row.person_id)) db.run('DELETE FROM avatars WHERE person_id=?', row.person_id);
   }
-  db.commit();
+  db.afterCommit(() => {
+    updateWs(rt, revision + 1, data);
+    for (const userId of affectedUserIds) invalidateUserSessions(rt, userId);
+    if (avatarPid) clearAvatar(rt, avatarPid);
+  });
   return { body: { data, revision: revision + 1 } };
 }
 
-function passwordRoute(ctx, db) {
-  const user = requireUser(ctx, db, { allowPasswordChange: true });
+function passwordRoute(ctx, db, rt) {
+  const user = requireUser(ctx, db, rt, { allowPasswordChange: true });
   if (ctx.method !== 'POST') fail(405, '请求方法无效');
   const body = jsonBody(ctx);
   const current = body.currentPassword;
@@ -606,6 +823,7 @@ function passwordRoute(ctx, db) {
     account.id,
   );
   db.run('DELETE FROM sessions WHERE user_id=? AND token_hash!=?', account.id, tokenHash(ctx.token));
+  db.afterCommit(() => invalidateUserSessions(rt, account.id));
   db.commit();
   if (user.role === 'admin' && user.mustChangePassword) {
     try {
@@ -616,9 +834,9 @@ function passwordRoute(ctx, db) {
   return { body: { ok: true, user } };
 }
 
-function avatarRoute(ctx, db) {
+function avatarRoute(ctx, db, rt) {
   // 头像读取（GET/HEAD）公开，供「你是谁？」界面直接展示；写入仍需登录。
-  const user = ctx.method === 'POST' || ctx.method === 'DELETE' ? requireUser(ctx, db) : null;
+  const user = ctx.method === 'POST' || ctx.method === 'DELETE' ? requireUser(ctx, db, rt) : null;
   let pid = ctx.query.get('personId') || '';
   if (ctx.method === 'POST') {
     const raw = ctx.read(MAX_AVATAR + 256 * 1024);
@@ -636,10 +854,10 @@ function avatarRoute(ctx, db) {
     if (user.role !== 'admin' && user.personId !== pid) fail(403, '只能上传自己的头像');
     const file = parts.get('file');
     if (!file || file.filename === null) fail(400, '请选择图片文件');
-    const { workspace, person } = avatarPerson(db, pid);
+    const { ws } = avatarPerson(rt, pid);
     const info = saveAvatar(db, pid, file.data, file.contentType);
-    person.avatar = info.version;
-    commitAvatarWorkspace(db, workspace);
+    const nextData = workspaceWithAvatar(ws, pid, info.version);
+    commitAvatarWorkspace(rt, db, ws, nextData, pid);
     return { body: info };
   }
   if (!/^[A-Za-z0-9_-]{1,100}$/.test(pid)) {
@@ -647,28 +865,41 @@ function avatarRoute(ctx, db) {
     fail(400, '人员信息无效');
   }
   if (ctx.method === 'GET' || ctx.method === 'HEAD') {
-    const person = workspaceOf(db).data.people.find((one) => one.id === pid);
-    if (person?.disabled && currentUser(ctx, db)?.role !== 'admin') fail(404, '头像不存在');
+    const ws = ensureWs(rt);
+    const person = ws.peopleById.get(pid);
+    if (person?.disabled && currentUser(ctx, db, rt)?.role !== 'admin') fail(404, '头像不存在');
   }
   if (ctx.method === 'DELETE') {
     if (user.role !== 'admin' && user.personId !== pid) fail(403, '只能删除自己的头像');
-    const { workspace, person } = avatarPerson(db, pid);
+    const { ws } = avatarPerson(rt, pid);
     db.run('DELETE FROM avatars WHERE person_id=?', pid);
-    delete person.avatar;
-    commitAvatarWorkspace(db, workspace);
+    const nextData = workspaceWithAvatar(ws, pid, undefined);
+    commitAvatarWorkspace(rt, db, ws, nextData, pid);
     return { body: { ok: true } };
   }
   if (ctx.method !== 'GET' && ctx.method !== 'HEAD') fail(405, '请求方法无效');
-  const parts = db.all('SELECT * FROM avatars WHERE person_id=? ORDER BY seq', pid);
-  if (!parts.length) fail(404, '头像不存在');
-  const etag = `"${parts[0].updated_at}-${parts.length}"`;
+  const cached = avatarGet(rt, pid);
+  let etag;
+  let mime;
+  let payload;
+  if (cached) {
+    etag = cached.etag;
+    mime = cached.mime;
+    payload = cached.buffer;
+  } else {
+    const parts = db.all('SELECT * FROM avatars WHERE person_id=? ORDER BY seq', pid);
+    if (!parts.length) fail(404, '头像不存在');
+    etag = `"${parts[0].updated_at}-${parts.length}"`;
+    mime = parts[0].mime;
+    payload = Buffer.concat(parts.map((part) => Buffer.from(part.chunk, 'base64')));
+    avatarSet(rt, pid, { updatedAt: parts[0].updated_at, etag, mime, buffer: payload });
+  }
   const headers = {
     'Cache-Control': ctx.query.get('v') ? 'private, max-age=31536000, immutable' : 'private, max-age=300',
     ETag: etag,
   };
-  if (ctx.headers['if-none-match'] === etag) return { body: Buffer.alloc(0), status: 304, headers, mime: parts[0].mime };
-  const payload = Buffer.concat(parts.map((part) => Buffer.from(part.chunk, 'base64')));
-  return { body: payload, headers, mime: parts[0].mime };
+  if (ctx.headers['if-none-match'] === etag) return { body: EMPTY_BUFFER, status: 304, headers, mime };
+  return { body: payload, headers, mime };
 }
 
 function route(ctx) {
@@ -682,25 +913,26 @@ function route(ctx) {
     return serveStatic(ctx.pathname, ctx);
   }
   const mutating = ctx.method !== 'GET' && ctx.method !== 'HEAD';
+  const rt = runtimeOf(ctx.dbPath);
   const db = new Db(ctx.dbPath);
   try {
     if (mutating) db.begin();
     let out;
     switch (ctx.pathname) {
       case '/api/session':
-        out = sessionRoute(ctx, db);
+        out = sessionRoute(ctx, db, rt);
         break;
       case '/api/identities':
-        out = identitiesRoute(ctx, db);
+        out = identitiesRoute(ctx, db, rt);
         break;
       case '/api/workspace':
-        out = workspaceRoute(ctx, db);
+        out = workspaceRoute(ctx, db, rt);
         break;
       case '/api/password':
-        out = passwordRoute(ctx, db);
+        out = passwordRoute(ctx, db, rt);
         break;
       case '/api/avatars':
-        out = avatarRoute(ctx, db);
+        out = avatarRoute(ctx, db, rt);
         break;
       default:
         fail(404, '接口不存在');
@@ -999,6 +1231,9 @@ function main() {
   });
   const stop = () => {
     server.close();
+    try {
+      storage.closeAll();
+    } catch (ignored) {}
     process.exit(0);
   };
   process.on('SIGINT', stop);
@@ -1007,4 +1242,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { route, send, buildContext, hostAllowed, lanAddresses, originAllowed, backupDatabase, databaseSignature };
+module.exports = { route, send, buildContext, hostAllowed, lanAddresses, originAllowed, backupDatabase, databaseSignature, clearRuntimeCache };
