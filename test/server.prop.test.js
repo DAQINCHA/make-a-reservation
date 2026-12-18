@@ -393,12 +393,12 @@ test('B7 gzip：>=1KB 文本经 send 压缩后解压逐字节一致', () => {
 
 test('B7 ETag 304、静态缓存头与 ?v= immutable', () => {
   const db = createDb();
-  const first = request(db.dbPath, 'GET', '/p2.css');
+  const first = request(db.dbPath, 'GET', '/app.css');
   assert.equal(first.status, 200);
   const etag = first.headers.ETag;
   assert.ok(etag);
 
-  const second = request(db.dbPath, 'GET', '/p2.css', { headers: { 'if-none-match': etag } });
+  const second = request(db.dbPath, 'GET', '/app.css', { headers: { 'if-none-match': etag } });
   assert.equal(second.status, 304);
   assert.ok(Buffer.isBuffer(second.body) && second.body.length === 0);
   const sent304 = mockRes();
@@ -406,10 +406,10 @@ test('B7 ETag 304、静态缓存头与 ?v= immutable', () => {
   assert.equal(sent304.statusCode, 304);
   assert.equal(sent304.body.length, 0);
 
-  const versioned = request(db.dbPath, 'GET', '/p2.css?v=abc123');
+  const versioned = request(db.dbPath, 'GET', '/app.css?v=abc123');
   assert.equal(versioned.status, 200);
   assert.equal(versioned.headers['Cache-Control'], 'public, max-age=31536000, immutable');
-  const plain = request(db.dbPath, 'GET', '/p2.css');
+  const plain = request(db.dbPath, 'GET', '/app.css');
   assert.equal(plain.headers['Cache-Control'], 'public, max-age=3600');
 });
 

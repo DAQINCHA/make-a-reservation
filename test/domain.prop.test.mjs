@@ -1,46 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import * as domain from '../public/domain.js';
 
 const require = createRequire(import.meta.url);
 const P = require('./prop.js');
 const validation = require('../lib/validation.js');
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const appSource = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8');
-
-function extractFunction(source, name) {
-  const marker = `function ${name}(`;
-  const start = source.indexOf(marker);
-  assert.ok(start >= 0, `未找到函数 ${name}`);
-  let depth = 0;
-  let quote = '';
-  for (let i = source.indexOf('{', start); i < source.length; i += 1) {
-    const ch = source[i];
-    if (quote) {
-      if (ch === '\\') i += 1;
-      else if (ch === quote) quote = '';
-      continue;
-    }
-    if (ch === '"' || ch === "'" || ch === '`') {
-      quote = ch;
-      continue;
-    }
-    if (ch === '{') depth += 1;
-    else if (ch === '}') {
-      depth -= 1;
-      if (depth === 0) return source.slice(start, i + 1);
-    }
-  }
-  throw new Error(`函数 ${name} 大括号不匹配`);
-}
-
-function loadExtracted(name, extra = '') {
-  return new Function(`${extra}\n${extractFunction(appSource, name)}\nreturn ${name};`)();
-}
 
 const dayIso = (offset) => new Date(Date.UTC(2026, 0, 1 + offset) - 8 * 3600000).toISOString();
 const dayText = (offset) => domain.addDays('2026-01-01', offset);
@@ -99,9 +64,6 @@ function makeBooking(id, roomId, personId, startOffset, endOffset) {
   };
 }
 
-const honeycombLayout = loadExtracted('honeycombLayout');
-const shortRoomName = loadExtracted('shortRoomName');
-
 test('B1 预约冲突：rangeConflicts 为空当且仅当服务端冲突校验通过', () => {
   const caseGen = {
     gen(rng) {
@@ -150,7 +112,7 @@ test('B1 预约冲突：rangeConflicts 为空当且仅当服务端冲突校验�
 
 test('B3 蜂窝煤排版：sum===n 且每行 1<=c<=cap', () => {
   P.forall('B3 honeycombLayout', [P.int(0, 500), P.int(1, 10)], (n, cap) => {
-    const counts = honeycombLayout(n, cap);
+    const counts = domain.honeycombLayout(n, cap);
     assert.ok(Array.isArray(counts));
     assert.equal(counts.reduce((sum, value) => sum + value, 0), n);
     for (const count of counts) {
@@ -161,18 +123,7 @@ test('B3 蜂窝煤排版：sum===n 且每行 1<=c<=cap', () => {
 });
 
 test('B8 本地启动快照：损坏/截断/缺字段 JSON 永不抛错，只接受合法结构', () => {
-  const constMatch = /const BOOT_CACHE_KEY = [^;]+;/.exec(appSource);
-  assert.ok(constMatch, '未找到 BOOT_CACHE_KEY');
-  const makeReader = new Function(
-    'localStorage',
-    `${constMatch[0]}\n${extractFunction(appSource, 'readBootCache')}\nreturn readBootCache;`,
-  );
-  const readCache = (raw) =>
-    makeReader({
-      getItem(key) {
-        return key === 'jingjian-boot-cache-v1' ? raw : null;
-      },
-    })();
+  const readCache = (raw) => domain.parseBootCache(raw);
 
   const expected = (saved) => {
     if (!saved || typeof saved !== 'object') return null;
@@ -300,7 +251,7 @@ test('B11 时间轴日期工具：互逆、闰年跨月、shortRoomName 非空',
     shrink: () => [],
   };
   P.forall('B11 shortRoomName 非空', [roomNameGen], (name) => {
-    const short = shortRoomName(name);
+    const short = domain.shortRoomName(name);
     assert.equal(typeof short, 'string');
     assert.ok(short.length > 0, `shortRoomName(${JSON.stringify(name)}) 返回空串`);
   });
